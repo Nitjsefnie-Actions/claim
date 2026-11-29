@@ -86,14 +86,13 @@ jobs:
         uses: Nitjsefnie-Actions/freshness@5edc2a45ff894cf49c5cc8d293bbae0af33507d4 # v1.0.0
 
       - name: Refuse a commit whose scope names a workflow outside the ci type
-        # CONTRIBUTING.md's scope table allows a workflow's name as a scope
-        # only with type `ci`, and prose no gate reads is a convention. Our
-        # copy, not pr-gate's commit-scopes: it exempts `claim`. In this job
-        # rather than a new one: a new job would be a new required status
-        # context, which means editing the ruleset, and a job that is already
-        # required is where the freshness step went for the same reason.
-        # After the freshness step: both compare the head against freshly
-        # fetched main, and both must read the rebased head.
+        # CONTRIBUTING.md allows a workflow's name as a scope only with type
+        # `ci`; prose no gate reads is a convention. Our copy, not the
+        # commit-scopes action: v1.0.0 has no `claim` exemption, so it would
+        # fail `fix(claim)`, the script's scope. In this job, not a new one:
+        # a new job is a new required context, which means editing the
+        # ruleset; the freshness step went here for the same reason.
+        # After it: both compare the head against freshly fetched main.
         run: python3 tests/commit_scopes.py
 
       - name: Refuse a tree VERSION that names a published release
