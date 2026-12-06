@@ -260,13 +260,9 @@ jobs:
         id: install_checks
         # Why the venv: setup-python installs an interpreter, never packages,
         # so each tool gets a throwaway venv of its own.
-        # Why the awk lift: the whole file would also install zizmor. The
-        # lift reaches from the pylint block to EOF, one plain range like
-        # every other lift in this workflow: the files these checks read
-        # import pytest (test_run.py), so the venv that lints the tree must
-        # resolve what the tree imports, and pytest's block sits after
-        # pylint's dependencies inside the one range. The manifest stays the
-        # single source for the versions and hashes.
+        # The two root manifests, whole: the files these checks read import
+        # pytest (test_run.py), so the venv that lints the tree must resolve
+        # what the tree imports. They are what type-ratchet installs too.
         # POSIX legs only: the venv's interpreter sits at venv/bin/python on
         # POSIX and venv/Scripts/python.exe on Windows, and this step is
         # written for the POSIX layout; extending it to Windows is future
@@ -276,8 +272,7 @@ jobs:
         if: matrix.os != 'windows-latest'
         run: |
           python3 -m venv "$RUNNER_TEMP/checks-venv"
-          awk '/^pylint==/{f=1} f' .github/workflows/requirements.txt > "$RUNNER_TEMP/checks.txt"
-          .github/scripts/retry.sh "$RUNNER_TEMP/checks-venv/bin/python" -m pip install --require-hashes -r "$RUNNER_TEMP/checks.txt"
+          .github/scripts/retry.sh "$RUNNER_TEMP/checks-venv/bin/python" -m pip install --require-hashes -r requirements-lint.txt -r requirements-test.txt
 
       - name: pycodestyle
         if: ${{ !cancelled() && steps.install_checks.outcome == 'success' }}
