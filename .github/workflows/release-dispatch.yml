@@ -16,6 +16,12 @@ name: release dispatch
 # new tip after a rejection, and failed when main did not move. The
 # main-push environment holds the key, the same one this repository's
 # ratchets push their records with.
+#
+# Nitjsefnie-Actions/release-dispatch (verify and publish) is not used: it
+# tags a head whose checks already passed, so it cannot do what this model
+# rests on. The tag's commit must carry the version it names, which is the
+# VERSION push above; release.yml tags from the finished test run, never
+# from the dispatch; and the -dev successor is raised afterwards.
 
 on:
   workflow_run:  # zizmor: ignore[dangerous-triggers]
