@@ -56,7 +56,7 @@ updates:
       timezone: Etc/UTC
     open-pull-requests-limit: 5
     # The root requirements-lint.txt and requirements-test.txt that the
-    # entry above does not reach; same prefix, for the same reason.
+    # entry above does not reach; `build`, like the siblings.
     commit-message:
-      prefix: ci
+      prefix: build
       include: scope
