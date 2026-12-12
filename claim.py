@@ -48,6 +48,13 @@ INSTALLATION_ACCOUNT = "github-actions[bot]"
 GH_ATTEMPTS = 3
 GH_RETRY_WAIT = 2
 
+# How gh 2.98.0's stderr starts, measured, for those it gives no `(HTTP NNN)`: an
+# error body with no message, one that is not the JSON it claims to be (gh names
+# no status, so a 4xx sent that way is retried too), and a body cut off mid-read.
+GH_UNMARKED = re.compile(
+    r"gh: HTTP (5\d\d|429)\n|unexpected end of JSON input|invalid character |json: cannot unmarshal"
+    r"|unexpected EOF|read tcp |stream error: |http2: |connection error: |local error: tls: ")
+
 
 class IssueDeletedError(Exception):
     """The issue no longer exists, so there is nothing left to act on."""
@@ -59,20 +66,20 @@ def transient_failure(stderr_text):
     GitHub says "try again" with an HTTP 5xx (an outage) and a 429
     (throttling). The marker both are read by is the `(HTTP NNN)` suffix of
     gh's stderr message line — the same channel INSTALLATION_REFUSAL is
-    matched in. Only without that marker do we look for Go's url.Error
-    rendering, `METHOD "url": cause`, or gh's shorter DNS diagnostic.
-    Neither requires a `gh: ` prefix. Everything else is decisive — the
+    matched in. Only without that marker do we look for one of GH_UNMARKED,
+    Go's url.Error rendering, `METHOD "url": cause`, or gh's shorter DNS
+    diagnostic, which need no `gh: ` prefix. Everything else is decisive — the
     documented refusal is a marked 403, every other marked 4xx is GitHub's
     final answer, gh's exit-4 advice is configuration, and an unmarked
-    failure that does not fit the transport shape is none of these, so it
-    stays decisive rather than guessed at (the stub's exit-42 `gh:
-    transport unavailable` among them).
+    failure of any other shape stays decisive rather than guessed at (the
+    stub's exit-42 `gh: transport unavailable` among them).
     """
     status = re.search(r"\(HTTP (\d{3})\)", stderr_text)
     if status:
         return status[1] == "429" or status[1].startswith("5")
-    return re.search(r'^(?:gh: )?(?:[A-Za-z]+ "https?://[^"\n]+": |error connecting to \S+)',
-                     stderr_text, re.MULTILINE) is not None
+    return (GH_UNMARKED.match(stderr_text) or re.search(
+        r'^(?:gh: )?(?:[A-Za-z]+ "https?://[^"\n]+": |error connecting to \S+)',
+        stderr_text, re.MULTILINE)) is not None
 
 
 def _gh_call(argv, stdin=None):
@@ -104,15 +111,13 @@ def gh(*args, stdin=None):
 
     GitHub's explicit deletion message raises IssueDeletedError so the run can end successfully.
 
-    A transient failure — an HTTP 5xx, a 429, or a connection that never
+    A transient failure — an HTTP 5xx, a 429, or an answer that never
     completed — is retried up to GH_ATTEMPTS times before this raises, so a
     failure that survives the retries still fails the run, on gh's own exit
     status, with the attempts named on stderr. A POST retried after a lost
     answer can apply twice: GitHub may have acted on a request whose reply
-    never arrived, and no retry can tell that outcome from one that never
-    happened. OSError — no gh to execute — is not retried, though no case
-    pins the no-retry property itself: the suite's no-gh case drives the
-    entry point once and cannot stage a per-attempt failure.
+    was cut off or never arrived, and no retry can tell that
+    outcome from one that never happened.
     """
     argv = ["gh", "api", *args]
     probe, attempts = _gh_call(argv, stdin=stdin)
