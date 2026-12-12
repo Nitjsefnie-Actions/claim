@@ -2204,8 +2204,8 @@ read_transport_status() {
   run_claim 42
 }
 
-# Each RETRIED line is gh 2.98.0's whole stderr for one answer of a local
-# server. An error answer whose JSON does not parse names no status.
+# Each RETRIED line is gh 2.98.0's whole stderr for one failure staged on a
+# local server. An error answer whose JSON does not parse names no status.
 failure_renderings_classified() {
   PYTHONPATH=$ROOT python3 -B - "$ROOT/.github/workflows/claim.yml" <<'PY'
 import re
@@ -2222,13 +2222,15 @@ read tcp 127.0.0.1:42266->127.0.0.1:34391: read: connection reset by peer
 stream error: stream ID 1; INTERNAL_ERROR; received from peer
 http2: Transport received GOAWAY from server ErrCode:INTERNAL_ERROR
 connection error: PROTOCOL_ERROR
-local error: tls: bad record MAC'''
+local error: tls: bad record MAC
+gh: Origin Down (HTTP 520)
+Get "http://api.github.localhost/user": proxyconnect tcp: dial tcp 127.0.0.1:9: connect: connection refused'''
 DECISIVE = '''gh: HTTP 403
 gh: nope (Validation Failed)
 gh: HTTP 500 is not a login'''
-wrong = [line for line in RETRIED.splitlines() if not claim.transient_failure(line + "\n")]
-multiline = "gh: Rejected:\ninvalid character in login"
-wrong += [line for line in [*DECISIVE.splitlines(), multiline] if claim.transient_failure(line + "\n")]
+late, quoted = 'warning: x\nGet "https://a/b": dial tcp: i/o timeout', "gh: Rejected:\ninvalid character in login"
+wrong = [line for line in [*RETRIED.splitlines(), late] if not claim.transient_failure(line + "\n")]
+wrong += [line for line in [*DECISIVE.splitlines(), quoted] if claim.transient_failure(line + "\n")]
 assert not wrong, f"misclassified: {wrong}"
 with open(sys.argv[1], encoding="utf-8") as workflow:
     job = 60 * int(re.search(r"timeout-minutes: (\d+)", workflow.read())[1])
