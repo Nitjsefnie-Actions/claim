@@ -2258,17 +2258,9 @@ deleted_issue_release() {
 # the two calls a run makes first (the identity lookup and the issue read)
 # against exhausted rows beside them, and a warning arriving beside a healthy
 # answer is pinned too, because stderr is now captured in order to be
-# classified and capture must not swallow it. The decisive direction is NOT
-# re-pinned here: every expect_gh_failure row and every identity failure row
-# above is already one-response-then-loud-stub-failure, which is exactly what
-# decisiveness looks like, and none of them moves.
-#
-# The two marked classes each get two spellings — a 503 and a 500; a Post
-# and a Get transport failure — so a classifier narrowed to the first
-# spelling it saw reddens exactly the row the second spelling carries.
-# These rows run the real backoff sleeps, roughly twenty seconds added to
-# every suite run across them; they stay real because an injectable wait
-# would test the injection point, not the wait.
+# classified and capture must not swallow it. For a decisive answer, the
+# stub has exactly one read queued and rejects any attempt to retry it.
+# Retried reads use the real backoff sleeps.
 identity_503_retried_then_succeeds() {
   local result=0
   # GitHub's own 503 message line, as gh writes it to stderr.
@@ -2354,12 +2346,25 @@ dns_error_retried() { retry_snapshot $'error connecting to nohost.invalid\ncheck
 refused_connection_retried() { retry_snapshot 'Get "https://api.github.com/repos/owner/project/issues/7": proxyconnect tcp: dial tcp 127.0.0.1:9: connect: connection refused'; }
 connect_timeout_retried() { retry_snapshot 'Get "https://10.255.255.1/api/v3/repos/a/b": dial tcp 10.255.255.1:443: i/o timeout'; }
 connection_reset_retried() { retry_snapshot 'Post "https://api.github.com/repos/owner/project/issues/7": read: connection reset by peer'; }
-connection_message_with_status_is_final() {
+final_snapshot_failure() {
   body=/claim
-  expected_error='gh: error connecting to upstream (HTTP 403)'
+  expected_error=$1
   expect_gh_failure 1 "$expected_error" api repos/owner/project/issues/7
   run_claim 1
 }
+
+connection_message_with_status_is_final() { final_snapshot_failure 'gh: error connecting to upstream (HTTP 403)'; }
+status_405_is_final() { final_snapshot_failure 'gh: Method Not Allowed (HTTP 405)'; }
+status_451_is_final() { final_snapshot_failure 'gh: Unavailable For Legal Reasons (HTTP 451)'; }
+four_digit_status_is_final() { final_snapshot_failure 'gh: Bad Gateway (HTTP 5020)'; }
+embedded_method_is_final() { final_snapshot_failure 'warning: Get "https://a/b": x'; }
+missing_method_is_final() { final_snapshot_failure ' "https://a/b": x'; }
+split_url_is_final() { final_snapshot_failure $'Get "https://a\nb": x'; }
+empty_host_is_final() { final_snapshot_failure 'Get "https://": x'; }
+missing_url_separator_is_final() { final_snapshot_failure 'Get "https://a/b" x'; }
+missing_dns_host_is_final() { final_snapshot_failure 'error connecting to '; }
+incomplete_dns_error_is_final() { final_snapshot_failure 'error connecting'; }
+missing_url_scheme_is_final() { final_snapshot_failure 'Get "a/b": x'; }
 
 rate_limit_429_retried() {
   body=/claim
@@ -2374,26 +2379,7 @@ rate_limit_429_retried() {
   run_claim 0
 }
 
-status_500_retried() {
-  local result=0
-  body=/claim
-  # A second 5xx spelling: the marker arm reads the whole 5xx class, not
-  # the 503 the row above carries, so this pin is the (HTTP 500) form —
-  # a classifier narrowed to the first spelling seen would classify this
-  # one decisive and stop here.
-  expect_gh_failure 1 'gh: Server Error (HTTP 500)' api repos/owner/project/issues/7
-  expect_gh '{"state":"open","assignees":[{"login":"alice"},{"login":"bob"}]}' api repos/owner/project/issues/7
-  # Backticks here are Markdown in the expected comment, not shell substitutions.
-  # shellcheck disable=SC2016
-  expect_gh '' api repos/owner/project/issues/7/comments --input - 'body=This issue is already claimed by @alice, @bob. Comment `/unclaim` (or `/release`) if you are giving it up.' --silent
-  {
-    printf '%s\n' '["api","user"]'
-    cat "$GH_CASE/expected.jsonl"
-  } > "$GH_CASE/expected.calls"
-  run_claim 0 || result=1
-  if ! diff -u "$GH_CASE/expected.calls" "$GH_CASE/calls.jsonl"; then result=1; fi
-  return "$result"
-}
+status_500_retried() { retry_snapshot 'gh: Server Error (HTTP 500)'; }
 
 retry_snapshot() {
   local result=0
@@ -3364,7 +3350,10 @@ cases=(
   snapshot_503_retried snapshot_503_exhausts
   transport_error_retried rate_limit_429_retried
   status_500_retried transport_get_error_retried
-  dns_error_retried refused_connection_retried connect_timeout_retried connection_reset_retried connection_message_with_status_is_final
+  dns_error_retried refused_connection_retried connect_timeout_retried connection_reset_retried
+  connection_message_with_status_is_final status_405_is_final status_451_is_final four_digit_status_is_final
+  embedded_method_is_final missing_method_is_final split_url_is_final empty_host_is_final
+  missing_url_separator_is_final missing_dns_host_is_final incomplete_dns_error_is_final missing_url_scheme_is_final
   snapshot_warning_on_success_reaches_the_log
   # What the inputs are allowed to be.
   null_login_initial null_login_confirm null_assignee_initial null_assignee_confirm
