@@ -2347,16 +2347,18 @@ snapshot_503_exhausts() {
   run_claim 1
 }
 
-transport_error_retried() {
+# gh 2.98.0 omits the prefix on connection failures and the URL on DNS failures.
+transport_error_retried() { retry_snapshot 'gh: Post "https://api.github.com/repos/owner/project/issues/7": dial tcp 140.82.121.6:443: connect: connection refused'; }
+transport_get_error_retried() { retry_snapshot 'gh: Get "https://api.github.com/repos/owner/project/issues/7": dial tcp 140.82.121.6:443: i/o timeout'; }
+dns_error_retried() { retry_snapshot $'error connecting to nohost.invalid\ncheck your internet connection or https://githubstatus.com'; }
+refused_connection_retried() { retry_snapshot 'Get "https://api.github.com/repos/owner/project/issues/7": proxyconnect tcp: dial tcp 127.0.0.1:9: connect: connection refused'; }
+connect_timeout_retried() { retry_snapshot 'Get "https://10.255.255.1/api/v3/repos/a/b": dial tcp 10.255.255.1:443: i/o timeout'; }
+connection_reset_retried() { retry_snapshot 'Post "https://api.github.com/repos/owner/project/issues/7": read: connection reset by peer'; }
+connection_message_with_status_is_final() {
   body=/claim
-  # No `(HTTP NNN)` marker at all: a dropped connection is reported by gh as
-  # METHOD "url": cause, and that unmarked shape is what gets retried here.
-  expect_gh_failure 1 'gh: Post "https://api.github.com/repos/owner/project/issues/7": dial tcp 140.82.121.6:443: connect: connection refused' api repos/owner/project/issues/7
-  expect_gh '{"state":"open","assignees":[{"login":"alice"},{"login":"bob"}]}' api repos/owner/project/issues/7
-  # Backticks here are Markdown in the expected comment, not shell substitutions.
-  # shellcheck disable=SC2016
-  expect_gh '' api repos/owner/project/issues/7/comments --input - 'body=This issue is already claimed by @alice, @bob. Comment `/unclaim` (or `/release`) if you are giving it up.' --silent
-  run_claim 0
+  expected_error='gh: error connecting to upstream (HTTP 403)'
+  expect_gh_failure 1 "$expected_error" api repos/owner/project/issues/7
+  run_claim 1
 }
 
 rate_limit_429_retried() {
@@ -2393,13 +2395,10 @@ status_500_retried() {
   return "$result"
 }
 
-transport_get_error_retried() {
+retry_snapshot() {
   local result=0
   body=/claim
-  # The transport arm's method is a wildcard, not the Post the row above
-  # carries: Go renders the method as sent, so the Get spelling of the same
-  # never-completed-connection shape must retry too.
-  expect_gh_failure 1 'gh: Get "https://api.github.com/repos/owner/project/issues/7": dial tcp 140.82.121.6:443: i/o timeout' api repos/owner/project/issues/7
+  expect_gh_failure 1 "$1" api repos/owner/project/issues/7
   expect_gh '{"state":"open","assignees":[{"login":"alice"},{"login":"bob"}]}' api repos/owner/project/issues/7
   # Backticks here are Markdown in the expected comment, not shell substitutions.
   # shellcheck disable=SC2016
@@ -3359,12 +3358,13 @@ cases=(
   # the issue read each get a retried-then-succeeds row and an exhausted
   # row, the unmarked transport shape and a 429 are pinned retryable, a
   # warning beside a healthy answer still reaches the log now that stderr
-  # is captured in order to be classified, and the 5xx and transport arms
-  # are pinned on two spellings each (a 503 and a 500; a Post and a Get).
+  # is captured in order to be classified, and both prefixed and bare
+  # transport errors are retried.
   identity_503_retried_then_succeeds identity_503_exhausts_attempts
   snapshot_503_retried snapshot_503_exhausts
   transport_error_retried rate_limit_429_retried
   status_500_retried transport_get_error_retried
+  dns_error_retried refused_connection_retried connect_timeout_retried connection_reset_retried connection_message_with_status_is_final
   snapshot_warning_on_success_reaches_the_log
   # What the inputs are allowed to be.
   null_login_initial null_login_confirm null_assignee_initial null_assignee_confirm
