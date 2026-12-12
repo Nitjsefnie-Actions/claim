@@ -177,6 +177,7 @@ if [[ ! -f $response ]]; then
   printf 'unexpected gh invocation: %s\n' "$(cat "$GH_CASE/calls.jsonl")" >&2
   exit 91
 fi
+[[ ! -f $response.hang ]] || exec sleep 60  # a connection nobody answers
 cat "$response"
 if [[ -f $response.stderr ]]; then
   cat "$response.stderr" >&2

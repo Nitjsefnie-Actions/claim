@@ -39,14 +39,13 @@ INSTALLATION_REFUSAL = "Resource not accessible by integration"
 INSTALLATION_ACCOUNT = "github-actions[bot]"
 
 # A transient GitHub failure — an HTTP 5xx, a 429, or a connection that never
-# completed — is worth another attempt because GitHub usually answers it, and
-# one such failure on one request should not fail the whole run. The bound is
-# stated here because it is why the generosity is safe:
-# three attempts with a pause of 2s then 4s adds at most 6s to any one API
-# call, far under this repository's five-minute job timeout, so the retry
-# budget cannot turn a slow GitHub into a hung run.
+# completed its answer — is worth another attempt because GitHub usually
+# answers it. gh sets no time limit of its own, so three attempts of 30s (a
+# paginated read's whole budget), with pauses of 2s then 4s, hold any one call
+# to 96s, well inside this repository's five-minute job timeout.
 GH_ATTEMPTS = 3
 GH_RETRY_WAIT = 2
+GH_TIMEOUT = 30
 
 # How gh 2.98.0's stderr starts, measured, for those it gives no `(HTTP NNN)`: an
 # error body with no message, one that is not the JSON it claims to be (gh names
@@ -64,15 +63,13 @@ def transient_failure(stderr_text):
     """True when a failed gh call is the kind worth another attempt.
 
     GitHub says "try again" with an HTTP 5xx (an outage) and a 429
-    (throttling). The marker both are read by is the `(HTTP NNN)` suffix of
-    gh's stderr message line — the same channel INSTALLATION_REFUSAL is
-    matched in. Only without that marker do we look for one of GH_UNMARKED,
-    Go's url.Error rendering, `METHOD "url": cause`, or gh's shorter DNS
-    diagnostic, which need no `gh: ` prefix. Everything else is decisive — the
-    documented refusal is a marked 403, every other marked 4xx is GitHub's
-    final answer, gh's exit-4 advice is configuration, and an unmarked
-    failure of any other shape stays decisive rather than guessed at (the
-    stub's exit-42 `gh: transport unavailable` among them).
+    (throttling), both read by the `(HTTP NNN)` suffix of gh's stderr message
+    line. Only without that marker do we look for one of GH_UNMARKED, Go's
+    url.Error rendering, `METHOD "url": cause`, or gh's shorter DNS diagnostic,
+    which need no `gh: ` prefix. Everything else is decisive — the documented
+    refusal is a marked 403, every other marked 4xx is GitHub's final answer,
+    gh's exit-4 advice is configuration, and an unmarked failure of any other
+    shape is not guessed at (the stub's exit-42 `gh: transport unavailable`).
     """
     status = re.search(r"\(HTTP (\d{3})\)", stderr_text)
     if status:
@@ -85,24 +82,24 @@ def transient_failure(stderr_text):
 def _gh_call(argv, stdin=None):
     """Run one gh argv up to GH_ATTEMPTS times, return (process, attempts).
 
-    An attempt is retried only while transient_failure(probe.stderr) holds
-    and attempts remain, sleeping GH_RETRY_WAIT * 2 ** (attempt - 1)
-    between attempts. OSError — no gh to execute — propagates immediately:
-    a missing program is not a GitHub hiccup, and retrying it is a delay in
-    front of a certain failure.
+    An attempt is retried only while transient_failure(probe.stderr) holds,
+    or gh was ended unanswered after GH_TIMEOUT, and attempts remain.
+    OSError — no gh to execute — propagates: that is not a GitHub hiccup.
     """
     attempts = 0
     while True:
         attempts += 1
-        probe = subprocess.run(argv, check=False, stdout=subprocess.PIPE,
-                               stderr=subprocess.PIPE, text=True, input=stdin)
-        if probe.returncode == 0 or not transient_failure(probe.stderr):
+        try:
+            probe = subprocess.run(argv, check=False, capture_output=True, text=True,
+                                   input=stdin, timeout=GH_TIMEOUT)
+            final = probe.returncode == 0 or not transient_failure(probe.stderr)
+        except subprocess.TimeoutExpired:
+            # 124 is the exit status timeout(1) gives a command it ended.
+            probe = subprocess.CompletedProcess(
+                argv, 124, "", f"gh did not finish within {GH_TIMEOUT} seconds\n")
+            final = False
+        if final or attempts >= GH_ATTEMPTS:
             return probe, attempts
-        if attempts >= GH_ATTEMPTS:
-            return probe, attempts
-        # Backoff for the pause between attempts: 2s after the first
-        # answer-less attempt, 4s after the second — the bound the
-        # constants above state.
         time.sleep(GH_RETRY_WAIT * 2 ** (attempts - 1))
 
 
@@ -111,13 +108,11 @@ def gh(*args, stdin=None):
 
     GitHub's explicit deletion message raises IssueDeletedError so the run can end successfully.
 
-    A transient failure — an HTTP 5xx, a 429, or an answer that never
-    completed — is retried up to GH_ATTEMPTS times before this raises, so a
-    failure that survives the retries still fails the run, on gh's own exit
-    status, with the attempts named on stderr. A POST retried after a lost
-    answer can apply twice: GitHub may have acted on a request whose reply
-    was cut off or never arrived, and no retry can tell that
-    outcome from one that never happened.
+    A transient failure is retried up to GH_ATTEMPTS times before this raises,
+    so one that survives the retries still fails the run, with the attempts
+    named on stderr. A POST retried after a lost answer can apply twice:
+    GitHub may have acted on a request whose reply was cut off, timed out or
+    never arrived, and no retry can tell that from one that never happened.
     """
     argv = ["gh", "api", *args]
     probe, attempts = _gh_call(argv, stdin=stdin)

@@ -2207,7 +2207,9 @@ read_transport_status() {
 # Each RETRIED line is gh 2.98.0's whole stderr for one answer of a local
 # server. An error answer whose JSON does not parse names no status.
 failure_renderings_classified() {
-  PYTHONPATH=$ROOT python3 -B - <<'PY'
+  PYTHONPATH=$ROOT python3 -B - "$ROOT/.github/workflows/claim.yml" <<'PY'
+import re
+import sys
 import claim
 
 RETRIED = '''gh: HTTP 502
@@ -2228,7 +2230,23 @@ wrong = [line for line in RETRIED.splitlines() if not claim.transient_failure(li
 multiline = "gh: Rejected:\ninvalid character in login"
 wrong += [line for line in [*DECISIVE.splitlines(), multiline] if claim.transient_failure(line + "\n")]
 assert not wrong, f"misclassified: {wrong}"
+with open(sys.argv[1], encoding="utf-8") as workflow:
+    job = 60 * int(re.search(r"timeout-minutes: (\d+)", workflow.read())[1])
+assert claim.GH_ATTEMPTS * claim.GH_TIMEOUT < job / 2, "one unanswered call outlasts the job"
 PY
+}
+
+unanswered_call_exhausts() {
+  # A copy with a 5 s bound: the shipped one would hold this case 96 s.
+  sed 's/^GH_TIMEOUT = .*/GH_TIMEOUT = 5/' "$ROOT/claim.py" > "$GH_CASE/claim.py"
+  ROOT=$GH_CASE
+  body=/claim
+  for ordinal in 1 2 3; do
+    expect_gh '' api repos/owner/project/issues/7
+    : > "$GH_CASE/response.$ordinal.hang"
+  done
+  expected_error=$'gh did not finish within 5 seconds\ngh api repos/owner/project/issues/7 failed after 3 attempts'
+  run_claim 124
 }
 
 deleted_issue() {
@@ -3305,7 +3323,7 @@ cases=(
   malformed_events_object
   no_assignees_left_after_peer_removals
   # The transport: gh's refusals, and a failure to reach it at all.
-  read_transport_status failure_renderings_classified
+  read_transport_status failure_renderings_classified unanswered_call_exhausts
   # Issue 198: deletion ends successfully with no retry, reply or assignment.
   deleted_issue
   # Issue 198: a neighbouring marked 4xx must still fail the run.
