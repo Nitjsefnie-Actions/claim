@@ -4,44 +4,44 @@
     1267
   ],
   ".github/workflows/actionlint.yml": [
-    4204,
-    6930
+    2333,
+    4419
   ],
   ".github/workflows/codeql.yml": [
-    1738,
-    2651
+    1011,
+    1924
   ],
   ".github/workflows/pr-gate.yml": [
-    427,
-    1095
+    299,
+    936
   ],
   ".github/workflows/scorecard.yml": [
-    593,
-    1587
+    329,
+    1323
   ],
   ".github/workflows/secrets.yml": [
-    2162,
-    2863
+    1140,
+    1538
   ],
   ".github/workflows/tests.yml": [
-    8346,
-    13616
+    4860,
+    10130
   ],
   "action.yml": [
-    614,
-    2018
+    342,
+    1988
   ],
   "claim.py": [
-    18199,
-    32559
+    9624,
+    23984
   ],
   "tests/codeql_matrix.py": [
-    6645,
-    12565
+    1816,
+    7736
   ],
   "tests/commit_scopes.py": [
-    6996,
-    12629
+    1726,
+    7359
   ],
   "tests/gh.sh": [
     4296,
