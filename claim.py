@@ -59,24 +59,19 @@ def transient_failure(stderr_text):
     GitHub says "try again" with an HTTP 5xx (an outage) and a 429
     (throttling). The marker both are read by is the `(HTTP NNN)` suffix of
     gh's stderr message line — the same channel INSTALLATION_REFUSAL is
-    matched in, and the shape every stub fixture in the suite states; this
-    reading has not been measured against a live gh here. A connection that
-    never completed carries no marker at all: it surfaces as Go's url.Error
-    rendering, `METHOD "url": cause`, and the shape matched below is the
-    one the suite's transport fixtures pin — again without a fresh
-    measurement. Everything else is decisive — the
+    matched in. Only without that marker do we look for Go's url.Error
+    rendering, `METHOD "url": cause`, or gh's shorter DNS diagnostic.
+    Neither requires a `gh: ` prefix. Everything else is decisive — the
     documented refusal is a marked 403, every other marked 4xx is GitHub's
     final answer, gh's exit-4 advice is configuration, and an unmarked
     failure that does not fit the transport shape is none of these, so it
     stays decisive rather than guessed at (the stub's exit-42 `gh:
     transport unavailable` among them).
     """
-    if re.search(r"\(HTTP (5\d\d|429)\)", stderr_text):
-        return True
-    # No `(HTTP NNN)` marker — the transport shape, or nothing. Requiring the
-    # quoted URL after the method keeps `gh: transport unavailable`, which
-    # says transport but names no URL, decisive.
-    return re.search(r'^gh: [A-Za-z]+ "https?://[^"]+": ',
+    status = re.search(r"\(HTTP (\d{3})\)", stderr_text)
+    if status:
+        return status[1] == "429" or status[1].startswith("5")
+    return re.search(r'^(?:gh: )?(?:[A-Za-z]+ "https?://[^"\n]+": |error connecting to \S+)',
                      stderr_text, re.MULTILINE) is not None
 
 
