@@ -2204,19 +2204,41 @@ read_transport_status() {
   run_claim 42
 }
 
+# Each RETRIED line is gh 2.98.0's whole stderr for one answer of a local
+# server. An error answer whose JSON does not parse names no status.
+failure_renderings_classified() {
+  PYTHONPATH=$ROOT python3 -B - <<'PY'
+import claim
+
+RETRIED = '''gh: HTTP 502
+gh: HTTP 429
+unexpected end of JSON input
+invalid character '<' looking for beginning of value
+json: cannot unmarshal string into Go value of type struct { Message string; Errors json.RawMessage }
+unexpected EOF
+read tcp 127.0.0.1:42266->127.0.0.1:34391: read: connection reset by peer
+stream error: stream ID 1; INTERNAL_ERROR; received from peer
+http2: Transport received GOAWAY from server ErrCode:INTERNAL_ERROR
+connection error: PROTOCOL_ERROR
+local error: tls: bad record MAC'''
+DECISIVE = '''gh: HTTP 403
+gh: nope (Validation Failed)
+gh: HTTP 500 is not a login'''
+wrong = [line for line in RETRIED.splitlines() if not claim.transient_failure(line + "\n")]
+multiline = "gh: Rejected:\ninvalid character in login"
+wrong += [line for line in [*DECISIVE.splitlines(), multiline] if claim.transient_failure(line + "\n")]
+assert not wrong, f"misclassified: {wrong}"
+PY
+}
+
 deleted_issue() {
-  body=/claim
+  body=${1-/claim}
   expected_error='gh: This issue was deleted (HTTP 410)'
   expect_gh_failure 1 "$expected_error" api repos/owner/project/issues/7
   run_claim 0 $'issue was deleted; nothing was claimed\n'
 }
 
-missing_issue_still_fails() {
-  body=/claim
-  expected_error='gh: Not Found (HTTP 404)'
-  expect_gh_failure 1 "$expected_error" api repos/owner/project/issues/7
-  run_claim 1
-}
+missing_issue_still_fails() { final_snapshot_failure 'gh: Not Found (HTTP 404)'; }
 
 unrelated_gone_still_fails() {
   body=/claim
@@ -2238,19 +2260,8 @@ deleted_issue_after_read() {
   run_claim 0 $'issue was deleted; nothing was claimed\n'
 }
 
-deleted_issue_unclaim() {
-  body=/unclaim
-  expected_error='gh: This issue was deleted (HTTP 410)'
-  expect_gh_failure 1 "$expected_error" api repos/owner/project/issues/7
-  run_claim 0 $'issue was deleted; nothing was claimed\n'
-}
-
-deleted_issue_release() {
-  body=/release
-  expected_error='gh: This issue was deleted (HTTP 410)'
-  expect_gh_failure 1 "$expected_error" api repos/owner/project/issues/7
-  run_claim 0 $'issue was deleted; nothing was claimed\n'
-}
+deleted_issue_unclaim() { deleted_issue /unclaim; }
+deleted_issue_release() { deleted_issue /release; }
 
 # Issue 159: one transient GitHub failure — an HTTP 503, a 429, a connection
 # that never completed — used to fail the run on its first attempt, with no
@@ -2261,10 +2272,11 @@ deleted_issue_release() {
 # classified and capture must not swallow it. For a decisive answer, the
 # stub has exactly one read queued and rejects any attempt to retry it.
 # Retried reads use the real backoff sleeps.
+
+# GitHub's own 503 message line, as gh writes it to stderr.
+fifty3='gh: No server is currently available to service your request. Sorry about that. Please try resubmitting your request and contact us if the problem persists. (HTTP 503)'
 identity_503_retried_then_succeeds() {
   local result=0
-  # GitHub's own 503 message line, as gh writes it to stderr.
-  local fifty3='gh: No server is currently available to service your request. Sorry about that. Please try resubmitting your request and contact us if the problem persists. (HTTP 503)'
   body=/claim
   # The identity answer as a sequence: a 503 on the first attempt, the
   # account on the second. The empty body file IS the sequence switch as
@@ -2286,7 +2298,6 @@ identity_503_retried_then_succeeds() {
 
 identity_503_exhausts_attempts() {
   local result=0
-  local fifty3='gh: No server is currently available to service your request. Sorry about that. Please try resubmitting your request and contact us if the problem persists. (HTTP 503)'
   body=/claim
   # The static answer serves the same 503 on every attempt — there is no
   # sequence here — so the retries run out against one persistent outage,
@@ -2301,32 +2312,9 @@ identity_503_exhausts_attempts() {
   return "$result"
 }
 
-snapshot_503_retried() {
-  local result=0
-  local fifty3='gh: No server is currently available to service your request. Sorry about that. Please try resubmitting your request and contact us if the problem persists. (HTTP 503)'
-  body=/claim
-  # The ordinary sequence serves the retry: the first read answers 503, the
-  # second answers the issue, and the run carries on to the reply an
-  # already-claimed issue gets.
-  expect_gh_failure 1 "$fifty3" api repos/owner/project/issues/7
-  expect_gh '{"state":"open","assignees":[{"login":"alice"},{"login":"bob"}]}' api repos/owner/project/issues/7
-  # Backticks here are Markdown in the expected comment, not shell substitutions.
-  # shellcheck disable=SC2016
-  expect_gh '' api repos/owner/project/issues/7/comments --input - 'body=This issue is already claimed by @alice, @bob. Comment `/unclaim` (or `/release`) if you are giving it up.' --silent
-  # The raw call set gains the repeated identical line for the retried read:
-  # the sequence in expected.jsonl already carries both reads, so the pin is
-  # the identity line on top of it.
-  {
-    printf '%s\n' '["api","user"]'
-    cat "$GH_CASE/expected.jsonl"
-  } > "$GH_CASE/expected.calls"
-  run_claim 0 || result=1
-  if ! diff -u "$GH_CASE/expected.calls" "$GH_CASE/calls.jsonl"; then result=1; fi
-  return "$result"
-}
+snapshot_503_retried() { retry_snapshot "$fifty3"; }
 
 snapshot_503_exhausts() {
-  local fifty3='gh: No server is currently available to service your request. Sorry about that. Please try resubmitting your request and contact us if the problem persists. (HTTP 503)'
   body=/claim
   # The same 503 on every attempt: three ordinals, one shape. A run that
   # retried forever would hit exit 91 on a fourth call instead of failing
@@ -2366,18 +2354,9 @@ missing_dns_host_is_final() { final_snapshot_failure 'error connecting to '; }
 incomplete_dns_error_is_final() { final_snapshot_failure 'error connecting'; }
 missing_url_scheme_is_final() { final_snapshot_failure 'Get "a/b": x'; }
 
-rate_limit_429_retried() {
-  body=/claim
-  # 429 is GitHub's throttling answer and is retried, where the 403
-  # rate-limit row in the identity table stays decisive: it is the marker
-  # the classifier reads, not the words.
-  expect_gh_failure 1 'gh: You have exceeded a secondary rate limit and have been temporarily blocked from content creation. Please retry your request again later. (HTTP 429)' api repos/owner/project/issues/7
-  expect_gh '{"state":"open","assignees":[{"login":"alice"},{"login":"bob"}]}' api repos/owner/project/issues/7
-  # Backticks here are Markdown in the expected comment, not shell substitutions.
-  # shellcheck disable=SC2016
-  expect_gh '' api repos/owner/project/issues/7/comments --input - 'body=This issue is already claimed by @alice, @bob. Comment `/unclaim` (or `/release`) if you are giving it up.' --silent
-  run_claim 0
-}
+# 429 is GitHub's throttling answer and is retried, where the 403 rate-limit
+# row in the identity table stays decisive: the marker is read, not the words.
+rate_limit_429_retried() { retry_snapshot 'gh: You have exceeded a secondary rate limit and have been temporarily blocked from content creation. Please retry your request again later. (HTTP 429)'; }
 
 status_500_retried() { retry_snapshot 'gh: Server Error (HTTP 500)'; }
 
@@ -3326,7 +3305,7 @@ cases=(
   malformed_events_object
   no_assignees_left_after_peer_removals
   # The transport: gh's refusals, and a failure to reach it at all.
-  read_transport_status
+  read_transport_status failure_renderings_classified
   # Issue 198: deletion ends successfully with no retry, reply or assignment.
   deleted_issue
   # Issue 198: a neighbouring marked 4xx must still fail the run.
