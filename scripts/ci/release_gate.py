@@ -43,10 +43,7 @@ def parse_pages(raw: str, key: str) -> list[dict]:
 
 
 def required_contexts(rules: object) -> set[str]:
-    """The check names main requires, minus the ones a push never produces.
-
-    A malformed document raises, never reads as empty.
-    """
+    # A malformed document raises, never reads as empty.
     if not isinstance(rules, list):
         raise ValueError("the branch rules are not an array")
     contexts: set[str] = set()
@@ -107,10 +104,7 @@ def row(check_run: dict) -> str:
 
 
 def unmet_required(rows: list[str], required: set[str]) -> list[str]:
-    """Required contexts to report as still pending, sorted.
-
-    A name with a live or failed row is left out: the caller folds it.
-    """
+    # A name with a live or failed row is left out: the caller folds it.
     satisfied: set[str] = set()
     entries: dict[str, list[tuple[str, str, str]]] = {}
     for line in rows:

@@ -1,32 +1,22 @@
 name: release dispatch
 
-# THE OTHER HALF OF THE RELEASE MODEL. release.yml cuts a tag when a
-# VERSION without its `-dev` suffix reaches main; this workflow moves
-# VERSION around so that state is reached on purpose and left behind when
-# the release lands:
+# The other half of the release model: release.yml tags when a VERSION
+# without `-dev` reaches main. A dispatch pushes the named version (refusing
+# one already spent); a run after release.yml verifies the release happened,
+# then pushes the next `-dev` VERSION.
 #
-#   - a dispatch naming a version pushes that version to main — the suffix
-#     drop release.yml reacts to — after refusing a version already spent;
-#   - a run after release.yml completes verifies the release really
-#     happened, then pushes the next `-dev` VERSION, so main never keeps
-#     naming a tag that is already out.
+# The only writes are VERSION-only commits to refs/heads/main, retried from
+# the new tip after a rejection and failed when main did not move. The
+# main-push environment holds the key the ratchets also push with.
 #
-# The pushes are the only writes, and they are narrow: refs/heads/main, a
-# commit that changes nothing but VERSION, re-fetched and retried from the
-# new tip after a rejection, and failed when main did not move. The
-# main-push environment holds the key, the same one this repository's
-# ratchets push their records with.
-#
-# Nitjsefnie-Actions/release-dispatch (verify and publish) is not used: it
-# tags a head whose checks already passed, so it cannot do what this model
-# rests on. The tag's commit must carry the version it names, which is the
-# VERSION push above; release.yml tags from the finished test run, never
-# from the dispatch; and the -dev successor is raised afterwards.
+# Nitjsefnie-Actions/release-dispatch is not used: it tags a head whose
+# checks already passed, but the tag's commit must carry the version it
+# names, and release.yml tags from the finished test run, not the dispatch.
 
 on:
   workflow_run:  # zizmor: ignore[dangerous-triggers]
     # decide runs keyless; successor uses only its outputs and git/ssh, and
-    # rechecks main's VERSION after each fetch before pushing.
+    # rechecks main's VERSION after each fetch.
     workflows: [release]
     types: [completed]
   workflow_dispatch:
@@ -71,10 +61,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CLAIM_REPO: ${{ github.repository }}
           CLAIM_VERSION: ${{ inputs.version }}
-        # Both probes FAIL CLOSED: only a 404 proves the version is free,
-        # and anything else (auth, rate limit, 5xx, network) must not read
-        # as "not published". scripts/ci/release_dispatch.py owns the
-        # decision the probes feed.
+        # Both probes fail closed: only a 404 proves the version is free;
+        # auth, rate limit, 5xx or network errors must not read as free.
         run: |
           tag_exists=false
           if tag_probe="$(timeout -k 5 60 gh api "repos/$CLAIM_REPO/git/ref/tags/v$CLAIM_VERSION" 2>&1)"; then
@@ -127,9 +115,7 @@ jobs:
           CLAIM_PUSH_DEPLOY_KEY: ${{ secrets.MASTER_PUSH_DEPLOY_KEY }}
           CLAIM_REPO: ${{ github.repository }}
           CLAIM_VERSION: ${{ inputs.version }}
-        # The push is the only write, and it is one file: VERSION, at the
-        # version the dispatch named. release.yml picks the commit up when
-        # the tests workflow completes on it.
+        # release.yml picks the commit up when tests complete on it.
         run: |
           if [ -z "${CLAIM_PUSH_DEPLOY_KEY:-}" ]; then
             echo "CLAIM_PUSH_DEPLOY_KEY is empty: the main-push environment is missing its secret" >&2
@@ -200,10 +186,9 @@ jobs:
           CLAIM_SHA: ${{ github.event.workflow_run.head_sha }}
           CLAIM_SELECTOR_SHA: ${{ github.workflow_sha }}
           CLAIM_RELEASE_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
-        # Nothing to do unless the released commit is the one that
-        # introduced main's current VERSION: a later commit's run, or a run
-        # for a dev version, must not move VERSION again. Every read that
-        # fails closed, and every "nothing to do" case, says which it is.
+        # Nothing to do unless the released commit introduced main's current
+        # VERSION: a later commit's run, or a dev version's, must not move
+        # VERSION again.
         run: |
           version="$(timeout -k 5 60 gh api -H 'Accept: application/vnd.github.raw' "repos/$CLAIM_REPO/contents/VERSION?ref=$CLAIM_SHA")"
           version="$(echo "$version" | tr -d '[:space:]')"
@@ -303,10 +288,8 @@ jobs:
           CLAIM_REPO: ${{ github.repository }}
           CLAIM_VERSION: ${{ needs.decide.outputs.version }}
           CLAIM_SUCCESSOR: ${{ needs.decide.outputs.successor }}
-        # The successor is the released version's patch raised by one, with
-        # the `-dev` suffix: main then names a version nothing has tagged,
-        # which is the state release.yml skips and the version guard
-        # accepts. The commit changes VERSION alone.
+        # The successor is the patch plus one with `-dev`: an untagged
+        # version, which release.yml skips and the version guard accepts.
         run: |
           if [ -z "${CLAIM_PUSH_DEPLOY_KEY:-}" ]; then
             echo "CLAIM_PUSH_DEPLOY_KEY is empty: the main-push environment is missing its secret" >&2

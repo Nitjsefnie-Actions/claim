@@ -1,45 +1,31 @@
 name: tests
 
-# Linux-only checks cannot establish macOS portability. Three kinds of job run
+# Three kinds of job run
 # here. `shellcheck` holds the freshness, commit-scope, ShellCheck and secret
-# gates. `suites` runs the per-leg checks -- the merge-conflict marker check,
-# the compile check, the ruff lint and the pycodestyle/pylint/pyright checks
-# -- on ubuntu, macos and windows, each on setup-python's 3.15.x; the windows
-# leg runs the bash steps, the python3 PATH shim and the compile check, and
-# the venv-backed checks stay on the POSIX legs (see those steps for why).
-# Its name and legs are the required status contexts the ruleset names.
+# gates. `suites` runs the per-leg checks on ubuntu, macos and windows; the
+# venv-backed ones stay on the POSIX legs. Its name and legs are the required
+# status contexts the ruleset names.
 #
 # The behavioral suite runs through Nitjsefnie-Actions/test-ratchet: `plan`
-# splits the test files into shards balanced by recorded run time, `test`
-# runs one shard's tests with coverage measured and uploads the result, once
-# per shard in each cell of its matrix, and `report` combines the shards'
-# coverage, gates it against the committed floor in
-# .github/ci-thresholds.json, which only rises, and comments on the pull
-# request; on a push to main it commits the raised records with the deploy
-# key of the main-push environment. `report` gates one cell, named in its
-# `cell` input. Fork pull requests get their comment from
+# shards the tests by recorded run time and `report` gates coverage against
+# the floor in .github/ci-thresholds.json, which only rises, for the one cell
+# in its `cell` input. Fork pull requests get their comment from
 # test-ratchet-comment.yml.
 #
-# The suite runs the images' bash, setup-python's python3 and the
-# tests/gh.sh API stub under pytest. No windows cell runs it: README.md's CI
-# section says why the stub cannot run there. The other installs are the workflow's own: the lint step's
-# hash-pinned ruff and the type/lint steps' hash-pinned pylint, pycodestyle,
-# pyright and pytest, each lifted out of the manifest into a throwaway venv,
-# which no image preinstalls.
+# No windows cell runs the suite: README.md's CI section says why the
+# tests/gh.sh stub cannot run there.
 
 on:
   push:
-    # Default branch only: a pull-request head already gets one run from
-    # the `pull_request` event below, and an unfiltered `push` schedules
-    # the same commit a second time under a different ref, which the
-    # `concurrency` group cannot collapse.
+    # Default branch only: an unfiltered `push` schedules a pull-request
+    # head a second time under a different ref, which `concurrency` cannot
+    # collapse.
     branches: [main]
   pull_request:
   workflow_dispatch:
 
-# Least privilege: this job only reads the tree. Without an explicit
-# block it inherits the repository default, which can be read/write
-# for the whole token.
+# Without an explicit block the token inherits the repository default, which
+# can be read/write.
 permissions:
   contents: read
 
@@ -54,11 +40,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Full history: the secret-scan action at the bottom of this job
-          # scans the whole tree and history, so it needs a full-history
-          # checkout.
+          # The secret scan covers the whole history.
           fetch-depth: 0
-          # Nothing pushes; later steps must not inherit a stored token.
           persist-credentials: false
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -67,40 +50,32 @@ jobs:
 
       - name: Require this head to carry main's gate-defining commits
         # `main requires green checks` sets strict_required_status_checks_policy
-        # to false, so a green head vouches only for the tree this run checked
-        # out; the freshness action fails a pull request whose head lacks a
-        # commit of main that touches a file a required check reads.
+        # to false, so a green head vouches only for the tree it checked out;
+        # the freshness action fails a pull request whose head lacks a commit
+        # of main that touches a file a required check reads.
         #
-        # In a job that is ALREADY a required status context, because a new job
-        # would be a new context — which means editing the ruleset — and a
-        # `paths:` filter on any workflow with a required job would stop this
-        # reporting at all and block every pull request instead (see the same
+        # In an already-required job, because a new job is a new context,
+        # which means editing the ruleset, and a `paths:` filter on a workflow
+        # with a required job would block every pull request (see the same
         # trap documented on actionlint.yml's pull_request trigger).
         #
-        # The `if:` skips only a workflow_dispatch run on a branch other than
-        # main; every pull request and every push to main still runs it.
+        # The `if:` skips only a workflow_dispatch run off main.
         #
-        # Before the lint step: work done against a base main has already moved
-        # on from is work whose verdict does not carry.
+        # Before the lint step: a verdict against a stale base does not carry.
         if: github.event_name == 'pull_request' || github.ref_name == github.event.repository.default_branch
         uses: Nitjsefnie-Actions/freshness@44b9c75f04adeae14f83cfc1b6692f3b21ca346f # v1.1.1
 
       - name: Refuse a commit whose scope names a workflow outside the ci type
-        # CONTRIBUTING.md allows a workflow's name as a scope only with type
-        # `ci`; prose no gate reads is a convention. Our copy, not the
-        # commit-scopes action: v1.0.0 has no `claim` exemption, so it would
-        # fail `fix(claim)`, the script's scope. In this job, not a new one:
-        # a new job is a new required context, which means editing the
-        # ruleset; the freshness step went here for the same reason.
-        # After it: both compare the head against freshly fetched main.
+        # Our copy, not the commit-scopes action: v1.0.0 has no `claim`
+        # exemption, so it would fail `fix(claim)`, the script's scope. In
+        # this job because a new job is a new required context. After the
+        # freshness step: both compare the head against freshly fetched main.
         run: python3 tests/commit_scopes.py
 
       - name: Refuse a tree VERSION that names a published release
-        # A tree still naming a tagged version would ship different content
-        # under a version someone installed, so this reds the pull request
-        # that makes the mistake. In this job because it is already required.
-        # The probe FAILS CLOSED, and is not wrapped in retry.sh: a 404 is
-        # its ordinary answer.
+        # A tree naming a tagged version would ship different content under
+        # an installed version. In this required job. The probe fails closed
+        # and skips retry.sh: a 404 is its ordinary answer.
         env:
           GH_TOKEN: ${{ github.token }}
           CLAIM_REPO: ${{ github.repository }}
@@ -121,33 +96,28 @@ jobs:
             --tag-exists "$tag_exists"
 
       # ShellCheck ships with the image (0.9.0-1 on ubuntu-24.04, which
-      # ubuntu-latest currently maps to, per the runner-images docs:
+      # ubuntu-latest maps to, per
       # https://github.com/actions/runner-images/blob/main/images/ubuntu/Ubuntu2404-Readme.md),
-      # so no install step: its apt mirror fetch hung intermittently until
-      # the job timeout, while a missing binary fails the step in seconds
-      # instead of hanging.
+      # so no install step: its apt mirror fetch hung until the job timeout,
+      # while a missing binary fails in seconds.
 
       - name: Check every shell file
-        # Recurse so adding a nested test helper cannot silently escape lint.
         run: |
           find tests .github/scripts -type f -name '*.sh' -exec shellcheck {} +
 
       - name: Scan the tree and the history for secrets
-        # Last in the job: the three checks above refuse in seconds, while
-        # this downloads a binary and walks the full history, so a head that
-        # is stale, mis-scoped or badly linted never pays for the scan.
+        # Last: the checks above refuse in seconds, while this downloads a
+        # binary and walks the full history.
         # The secret-scan action runs gitleaks over the whole tree and
         # history, with .gitleaks.toml and .gitleaksignore read from the
         # pull request's base, the push's previous tip, otherwise main's tip;
         # secrets.yml's daily run uses the same pinned action.
         # In this job rather than a new one: `shellcheck` is already a
-        # required status context running on every pull request and every
-        # push to main, both unfiltered, so the scan gates exactly the commits
-        # a standalone scan job would — a new job would be a new required
+        # required status context on every pull request and push to main; a
+        # new job would be a new required
         # context, which means editing the ruleset, and actionlint is
-        # disqualified as the host because its push trigger is paths:-filtered
-        # to workflow files, so a secret committed to claim.py on main would
-        # never start the scan.
+        # disqualified as the host: its push trigger is paths:-filtered, so
+        # a secret committed to claim.py on main would never start the scan.
         uses: Nitjsefnie-Actions/secret-scan@b7f7bf09fb40500777165ce5cc2fa38cfe0659fa # v1.2.0
 
   suites:
@@ -163,22 +133,18 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Nothing in this job pushes. Leaving the token in
-          # .git/config lets any later step reuse it.
           persist-credentials: false
 
-      # The action's interpreter; the windows shim wraps it.
+      # The action's interpreter.
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.15"
 
       - name: Put a python3 on PATH
-        # setup-python's windows interpreter answers to `python` but not
-        # `python3`, and the steps below and the suite all call `python3`
-        # by name. The shim is the suite's own install-free fix: a two-line
-        # sh script on PATH, no package install. `shell: bash` because the
-        # body is bash syntax -- on windows the default shell is pwsh, and
-        # Git Bash executes the extension-less shim where pwsh would not.
+        # setup-python's windows interpreter answers to `python`, not
+        # `python3`, which the later steps call by name. `shell: bash`
+        # because the default there is pwsh, which would not execute the
+        # extension-less shim.
         if: runner.os == 'Windows'
         shell: bash
         run: |
@@ -189,23 +155,14 @@ jobs:
           "$RUNNER_TEMP/bin/python3" --version
 
       - name: Check no tracked file carries a merge-conflict marker
-        # A conflict marker is text that looks like prose in a Markdown file,
-        # so only a mechanical check can see it. git grep reads the tracked
-        # files out of the working tree, which on a clean checkout is what the
-        # repository ships, and -I keeps a binary from being reported as a
-        # match. The three markers are matched in the shapes git writes them:
-        # `<<<<<<< ` and `>>>>>>> ` carry the label after seven characters, and
-        # the separator is exactly seven `=`; diff3's extra `||||||| base` line
-        # changes nothing, because the other three are still written. This job
+        # A marker in a Markdown file looks like prose, so only a mechanical
+        # check sees it; -I skips binaries. The shapes are git's: `<<<<<<< `
+        # and `>>>>>>> ` with a label, and exactly seven `=`. This job
         # rather than the actionlint one because this workflow's push trigger is
-        # unfiltered, so it runs for documentation-only commits as well as for
-        # code changes.
-        # Explicit `shell: bash` so the step also runs on the windows leg,
-        # whose default shell is pwsh and cannot run this bash body; on the
-        # POSIX legs the explicit form also adds --noprofile --norc, and
-        # pipefail is its only operative delta -- the body already guards
-        # `git grep` with `|| found=$?`, so no pipe here can turn "no match"
-        # into a failure the implicit shell would not have.
+        # unfiltered, so documentation-only commits run it too.
+        # Explicit `shell: bash` because the windows default, pwsh, cannot
+        # run this body; on POSIX it adds only pipefail, and `|| found=$?`
+        # already guards the one pipeline.
         shell: bash
         run: |
           # git grep exits 1 for "no match" and above 1 for an error it could
@@ -223,32 +180,21 @@ jobs:
           fi
 
       - name: Compile the claim script
-        # Explicit `shell: bash` so the step also runs on the windows leg,
-        # whose default shell is pwsh and cannot run this body; on the POSIX
-        # legs the explicit form also adds --noprofile --norc, and pipefail
-        # is its only operative delta.
+        # Explicit `shell: bash` because the windows default, pwsh, cannot
+        # run this body.
         shell: bash
         run: python3 -m py_compile claim.py
 
       - name: Lint the claim script
-        # py_compile above refuses a file only for a SyntaxError: E9 and
-        # F7's misplaced break/continue already fall inside that refusal.
-        # What it accepts silently is the rest of the set -- F631 (assert
-        # on a tuple), F632 (comparison with a literal), F633 (invalid
-        # print syntax), F634 (condition on a tuple), F82 (undefined
-        # names) -- undefined names above all. The lint runs the whole
-        # defect-oriented intersection set pr-gate gates, and
-        # deliberately not plain F, whose F401 and F841 red CI on benign
-        # refactors.
-        # Why the venv: setup-python installs an interpreter, never packages,
-        # so each tool gets a throwaway venv of its own.
+        # py_compile refuses only SyntaxErrors (E9, F7); the rest of this set
+        # passes it silently, undefined names (F82) above all. The set is the
+        # defect-oriented intersection pr-gate gates, deliberately not plain
+        # F, whose F401 and F841 red CI on benign refactors.
+        # setup-python installs no packages, so each tool gets a throwaway venv.
         # Why the awk extraction: the whole file would also install zizmor.
-        # The ruff block alone is platform-complete; the manifest stays the
-        # single source for the version and hashes.
-        # POSIX legs only: the venv's interpreter sits at venv/bin/python on
-        # POSIX and venv/Scripts/python.exe on Windows, and this step is
-        # written for the POSIX layout; extending it to Windows is future
-        # work.
+        # The manifest stays the single source for version and hashes.
+        # POSIX legs only: the venv layout (bin/python vs Scripts/python.exe)
+        # is written for POSIX.
         if: matrix.os != 'windows-latest'
         run: |
           python3 -m venv "$RUNNER_TEMP/lint-venv"
@@ -258,17 +204,10 @@ jobs:
 
       - name: Install the type and lint toolchain
         id: install_checks
-        # Why the venv: setup-python installs an interpreter, never packages,
-        # so each tool gets a throwaway venv of its own.
-        # The two root manifests, whole: the files these checks read import
-        # pytest (test_run.py), so the venv that lints the tree must resolve
-        # what the tree imports. They are what type-ratchet installs too.
-        # POSIX legs only: the venv's interpreter sits at venv/bin/python on
-        # POSIX and venv/Scripts/python.exe on Windows, and this step is
-        # written for the POSIX layout; extending it to Windows is future
-        # work. The three checks below chain on
-        # steps.install_checks.outcome == 'success', so each self-skips
-        # wherever this install is skipped, including the windows leg.
+        # The two root manifests, whole: the tree imports pytest (test_run.py),
+        # so the venv must resolve it. type-ratchet installs the same two.
+        # POSIX legs only, as above. The three checks below chain on
+        # steps.install_checks.outcome == 'success', so they self-skip with it.
         if: matrix.os != 'windows-latest'
         run: |
           python3 -m venv "$RUNNER_TEMP/checks-venv"
@@ -314,11 +253,9 @@ jobs:
         with:
           tests: tests/**/test_*.py
           times: .github/test-times.json
-          # One shard: N never exceeds the number of matched files, and the
-          # suite is one file, so a larger count is capped to 1 anyway.
+          # The suite is one file, so a larger count would be capped to 1.
           shards: 1
 
-  # The suite's cells: ubuntu and macos on 3.15, and ubuntu again on 3.14.
   test:
     needs: plan
     strategy:

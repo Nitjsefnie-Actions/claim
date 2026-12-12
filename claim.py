@@ -10,46 +10,33 @@ import sys
 import time
 
 
-# GitHub refuses a comment body over 65,536 characters. Every reply in this
-# file passes through say(), which replaces one this long rather than posting
-# it: the defect this closes is a reply that quotes an unbounded slice of the
-# commenter's body, which makes the reply a thing the commenter sizes, and
-# bound at the helper all replies reach it is closed for every reply that
-# exists — and for any added later.
+# GitHub refuses a comment body over 65,536 characters. say() replaces a longer reply rather than
+# posting it, so a reply quoting an unbounded slice of the commenter's body cannot be sized by the
+# commenter, for any reply added later too.
 MAX_COMMENT = 65536
 
-# An App installation token — which the default `${{ github.token }}` is — is
-# refused by `GET /user` with HTTP 403 "Resource not accessible by
-# integration" (verified on an Actions runner 2026-10-01), while a user token
-# answers 200 with its account. That one verified refusal is what earns the
-# None below; nothing here claims GitHub's refusal vocabulary is closed. Every
-# other failure is news about the run rather than about the token's shape — a
-# rate limit, a network error, a 5xx, a 401, a 403 saying something else — and
-# folding those into the same answer would silently switch the caller's
-# self-account guard off.
+# An App installation token (the default `${{ github.token }}`) is refused by `GET /user` with HTTP
+# 403 "Resource not accessible by integration" (verified on an Actions runner), while a user token
+# gets 200. Only this verified refusal earns the None below; any other failure raises, because
+# folding it into the same answer would silently switch the self-account guard off.
 #
-# The phrase is matched in gh's MESSAGE LINE, which gh writes to stderr; the
-# same text also sits in the JSON error body, which gh writes to stdout
-# (measured against gh 2.98.0), so a matcher reading the body would call a
-# healthy 200 a refusal.
+# Matched in gh's MESSAGE LINE on stderr: the same text also sits in the JSON error body on stdout
+# (gh 2.98.0), so matching the body would call a healthy 200 a refusal.
 INSTALLATION_REFUSAL = "Resource not accessible by integration"
 
-# The `assigner` of this action's assignments with the default token (this
-# repository's own issue events, 2026-11-15).
+# The `assigner` of this action's assignments with the default token.
 INSTALLATION_ACCOUNT = "github-actions[bot]"
 
-# A transient GitHub failure — an HTTP 5xx, a 429, or a connection that never
-# completed its answer — is worth another attempt because GitHub usually
-# answers it. gh sets no time limit of its own, so three attempts of 30s (a
-# paginated read's whole budget), with pauses of 2s then 4s, hold any one call
-# to 96s, well inside this repository's five-minute job timeout.
+# Transient failures (HTTP 5xx, 429, a connection cut mid-answer) are retried. gh sets no time
+# limit, so three attempts of 30s with pauses of 2s then 4s hold one call to 96s, inside the
+# five-minute job timeout.
 GH_ATTEMPTS = 3
 GH_RETRY_WAIT = 2
 GH_TIMEOUT = 30
 
-# How gh 2.98.0's stderr starts, measured, for those it gives no `(HTTP NNN)`: an
-# error body with no message, one that is not the JSON it claims to be (gh names
-# no status, so a 4xx sent that way is retried too), and a body cut off mid-read.
+# How gh 2.98.0's stderr starts, measured, for failures with no `(HTTP NNN)`: an error body with no
+# message, one that is not the JSON it claims (gh names no status, so a 4xx sent that way is retried
+# too), and a body cut off mid-read.
 GH_UNMARKED = re.compile(
     r"gh: HTTP (5\d\d|429)\n|unexpected end of JSON input|invalid character |json: cannot unmarshal"
     r"|unexpected EOF|read tcp |stream error: |http2: |connection error: |local error: tls: ")
@@ -60,17 +47,10 @@ class IssueDeletedError(Exception):
 
 
 def transient_failure(stderr_text):
-    """True when a failed gh call is the kind worth another attempt.
-
-    GitHub says "try again" with an HTTP 5xx (an outage) and a 429
-    (throttling), both read by the `(HTTP NNN)` suffix of gh's stderr message
-    line. Only without that marker do we look for one of GH_UNMARKED, Go's
-    url.Error rendering, `METHOD "url": cause`, or gh's shorter DNS diagnostic,
-    which need no `gh: ` prefix. Everything else is decisive — the documented
-    refusal is a marked 403, every other marked 4xx is GitHub's final answer,
-    gh's exit-4 advice is configuration, and an unmarked failure of any other
-    shape is not guessed at (the stub's exit-42 `gh: transport unavailable`).
-    """
+    # An `(HTTP NNN)` marker makes 5xx and 429 transient. Without one, only GH_UNMARKED, Go's
+    # url.Error rendering (`METHOD "url": cause`) or gh's shorter DNS diagnostic count; these need
+    # no `gh: ` prefix. Everything else is decisive: a marked 4xx, gh's exit-4 advice, any other
+    # unmarked shape (the stub's exit-42 `gh: transport unavailable`).
     status = re.search(r"\(HTTP (\d{3})\)", stderr_text)
     if status:
         return status[1] == "429" or status[1].startswith("5")
@@ -80,12 +60,7 @@ def transient_failure(stderr_text):
 
 
 def _gh_call(argv, stdin=None):
-    """Run one gh argv up to GH_ATTEMPTS times, return (process, attempts).
-
-    An attempt is retried only while transient_failure(probe.stderr) holds,
-    or gh was ended unanswered after GH_TIMEOUT, and attempts remain.
-    OSError — no gh to execute — propagates: that is not a GitHub hiccup.
-    """
+    # OSError (no gh to execute) propagates: that is not a GitHub hiccup.
     attempts = 0
     while True:
         attempts += 1
@@ -104,69 +79,38 @@ def _gh_call(argv, stdin=None):
 
 
 def gh(*args, stdin=None):
-    """Leave authentication, HTTP errors other than deletion, and rate limits to the CLI.
-
-    GitHub's explicit deletion message raises IssueDeletedError so the run can end successfully.
-
-    A transient failure is retried up to GH_ATTEMPTS times before this raises,
-    so one that survives the retries still fails the run, with the attempts
-    named on stderr. A POST retried after a lost answer can apply twice:
-    GitHub may have acted on a request whose reply was cut off, timed out or
-    never arrived, and no retry can tell that from one that never happened.
-    """
+    # A POST retried after a lost answer can apply twice: GitHub may have acted on a request whose
+    # reply was cut off, and no retry can tell that from one that never happened.
     argv = ["gh", "api", *args]
     probe, attempts = _gh_call(argv, stdin=stdin)
     if probe.returncode != 0:
-        # All of gh's own words, not the first line: the run log is where a
-        # maintainer reads why this run stopped, and stderr was captured
-        # rather than passed through, so nothing else would put the reason
-        # anywhere.
+        # Whole stderr, not the first line: it was captured, so this is the only way the run log
+        # gets the reason.
         sys.stderr.write(probe.stderr)
         if "This issue was deleted (HTTP 410)" in probe.stderr:
             # A bare 410 does not establish deletion; GitHub's message does.
             raise IssueDeletedError
         if attempts > 1:
-            # Named only when the run actually waited and retried: a single
-            # failure is gh's own words, unchanged.
             sys.stderr.write(
                 f"{' '.join(argv)} failed after {attempts} attempts\n")
         raise subprocess.CalledProcessError(probe.returncode, argv)
-    # gh's stderr was captured in order to be classified; a warning it wrote
-    # on a healthy call still reaches the log.
+    # Captured to be classified; a warning on a healthy call still reaches the log.
     sys.stderr.write(probe.stderr)
     return probe.stdout
 
 
 def own_identity():
-    """The login this token writes as, or None when it has no user account.
-
-    None is earned by exactly one answer: the nonzero exit whose stderr
-    carries INSTALLATION_REFUSAL, the documented `/user` refusal of an App
-    installation token, which is what the default `${{ github.token }}` is.
-    Every other failure raises, because the caller skips the self-account
-    guard on a None, and an action that cannot say which account its own
-    token writes as must not go on to answer a comment from that account.
-    A transient failure is retried before any of that: one that survives
-    the retries raises with the attempts it waited through named in the
-    message, and one never retried raises with no attempt count named.
-    A 200 whose body is unreadable is an error for the same reason: it too
-    would compare the commenter against an identity never established.
-    """
+    # None only for the nonzero exit whose stderr carries INSTALLATION_REFUSAL, because the caller
+    # skips the self-account guard on None. Every other failure raises, a 200 with an unreadable
+    # body included.
     probe, attempts = _gh_call(["gh", "api", "user"])
     if probe.returncode != 0:
         if INSTALLATION_REFUSAL in probe.stderr:
             return None
-        # All of gh's own words, not the first line: the run log is where a
-        # maintainer reads why this run stopped, and stderr was captured
-        # rather than passed through, so nothing else would put the reason
-        # anywhere. gh's output runs to more than one line whenever it is
-        # advice rather than an error — an unauthenticated `gh api` prints two
-        # (measured on gh 2.98.0) — and the second line of that pair is the
-        # half that names the fix.
+        # Whole stderr: advice runs to more than one line (an unauthenticated `gh api` prints two,
+        # gh 2.98.0) and the second line names the fix.
         detail = probe.stderr.strip().splitlines()
-        # The attempt count rides in the message only when the run actually
-        # waited and retried: with one attempt the message is byte-for-byte
-        # the one the identity table pins.
+        # With one attempt the message stays byte-for-byte what the identity table pins.
         retried = "" if attempts == 1 else f", after {attempts} attempts"
         raise ValueError(
             "cannot establish which account this token posts as: the /user "
@@ -182,7 +126,6 @@ def own_identity():
 
 
 def assignee_logins(issue):
-    """Return an issue payload's assignee logins, or refuse an unreadable one."""
     if not isinstance(issue, dict) or not isinstance(issue.get("state"), str):
         raise ValueError("issue snapshot must contain a state string")
     if not isinstance(issue.get("assignees"), list):
@@ -198,16 +141,12 @@ def snapshot(endpoint):
 
 
 def open_claims(repo, actor):
-    """Count one account's open assigned issues in one repository, via search."""
     result = json.loads(gh("-X", "GET", "search/issues", "-f",
                            f"q=repo:{repo} is:issue is:open assignee:{actor}"))
-    # A total that is missing, a string or a bool is a response this run
-    # cannot read; proceeding would compare the cap against a number that
-    # was never established. Search API and the repository role endpoint
-    # both verified live on an Actions runner with the default token:
-    # total_count carries the full count without pagination, `assignee:`
-    # matches case-insensitively, and collaborators/permission answers 200
-    # for an outsider (role_name "read") as well as for the repo owner.
+    # A missing, string or bool total is unreadable: proceeding would compare the cap against an
+    # unestablished number. Verified live with the default token: total_count carries the full count
+    # without pagination, `assignee:` matches case-insensitively, and collaborators/permission
+    # answers 200 for an outsider (role_name "read") as for the owner.
     if not isinstance(result, dict):
         raise ValueError("search snapshot must contain a total_count integer")
     total = result.get("total_count")
@@ -217,18 +156,15 @@ def open_claims(repo, actor):
 
 
 def actor_role(repo, actor):
-    """The repository role a login holds here, folded to a cap key."""
     result = json.loads(gh(f"repos/{repo}/collaborators/{actor}/permission"))
     if not isinstance(result, dict):
         raise ValueError("role snapshot must contain a role_name string")
     role = result.get("role_name")
     if not isinstance(role, str):
         raise ValueError("role snapshot must contain a role_name string")
-    # The five standard levels pass through under their own names. A
-    # custom repository role reports its own name here and the endpoint
-    # exposes its base only through the folded `permission` field (triage
-    # folds to read, maintain to write), so a custom role counts as its
-    # folded base level — documented in the README.
+    # A custom role reports its own name here and the endpoint exposes its base only through the
+    # folded `permission` field (triage folds to read, maintain to write), so it counts as that base
+    # level (README).
     if role in ("read", "triage", "write", "maintain", "admin"):
         return role
     base = result.get("permission")
@@ -238,13 +174,8 @@ def actor_role(repo, actor):
 
 
 def cap_reply(repo, actor, caps):
-    """The cap refusal reply for this actor, or None when under every cap.
-
-    Both /claim paths — fresh and takeover — read their limit here, so the
-    two cannot drift: the same role lookup runs, the same search counts, the
-    same two refusals leave the issue untouched. A cap of 0 refuses before
-    the search call; a finite cap searches first.
-    """
+    # Both /claim paths (fresh, takeover) read their limit here so they cannot drift. A cap of 0
+    # refuses before the search call.
     role = actor_role(repo, actor)
     cap = caps.get(role)
     if cap == 0:
@@ -262,11 +193,8 @@ def cap_reply(repo, actor, caps):
 
 
 def event_assigner(event):
-    """The login that performed an assignment event, or None if it names none.
-
-    On `assigned` and `unassigned` events GitHub's `actor` is the assignee,
-    whoever made the change; only `assigner` names the account that made it.
-    """
+    # On `assigned` and `unassigned` events `actor` is the assignee; only `assigner` names who made
+    # the change.
     assigner = event.get("assigner") if isinstance(event, dict) else None
     if not isinstance(assigner, dict) or not isinstance(assigner.get("login"), str):
         return None
@@ -274,13 +202,7 @@ def event_assigner(event):
 
 
 def claim_age_days(event):
-    """The age in days of an assignment event, or None when unreadable.
-
-    GitHub's created_at is ISO-8601 and may end in Z. A value that is
-    missing, not a string, timezone-less or unparseable means the age was
-    never established; the caller treats None as NOT expired — an unreadable
-    age removes nothing and says so in the run log.
-    """
+    # None means the age was never established: the caller treats it as NOT expired.
     text = event.get("created_at") if isinstance(event, dict) else None
     if not isinstance(text, str):
         return None
@@ -298,12 +220,7 @@ def claim_age_days(event):
 
 
 def expired_of(current, holders, limit):
-    """Split holders into expired (login, whole days) and unreadable-age logins.
-
-    Expiry is STRICTLY older than `limit` days: exactly limit days old is
-    not expired. A holder whose age cannot be read is not expired — the age
-    was never established, so no claim is removed on it.
-    """
+    # Expiry is STRICTLY older than `limit` days; an unreadable age is never expired.
     expired = []
     unreadable = []
     for login in sorted(holders):
@@ -316,17 +233,8 @@ def expired_of(current, holders, limit):
 
 
 def assignments_are_ours(current, assignees, identity):
-    """True when every current assignment is provably a write this token made.
-
-    Every holder needs a readable current `assigned` event, all those events
-    must share one assigner, and that assigner must be the token's own
-    account: the login own_identity() returns, or, for an installation token
-    with no user account, INSTALLATION_ACCOUNT. Anything less — a holder with
-    no readable event, an event naming no assigner, assigners that disagree,
-    or one that is not ours — leaves the writes on the issue unattributable,
-    and only writes the action itself made are ever removed. The tie-break
-    and both expiry paths share this proof through this helper.
-    """
+    # Only writes the action itself made are ever removed; the tie-break and both expiry paths share
+    # this proof.
     assigners = {event_assigner(current[login])
                  for login in assignees if login in current}
     if any(login not in current for login in assignees) or len(assigners) != 1:
@@ -337,18 +245,15 @@ def assignments_are_ours(current, assignees, identity):
 
 
 def holders_text(expired):
-    """The `@login (held N day(s))` list the replies name, in login order."""
     return " and ".join(
         f"@{login} (held {days} day(s))" for login, days in expired)
 
 
 def holders_log(expired):
-    """The same list without mentions, for the run log."""
     return ", ".join(f"{login} (held {days} day(s))" for login, days in expired)
 
 
 def takeover_reply(expired, actor):
-    """The takeover reply: who held how long, and who took over."""
     claim = "claim" if len(expired) == 1 else "claims"
     verb = "has" if len(expired) == 1 else "have"
     return (f"The expired {claim} of {holders_text(expired)} "
@@ -356,7 +261,6 @@ def takeover_reply(expired, actor):
 
 
 def release_reply(expired, actor):
-    """The privileged-release reply: who acted, who held, how long."""
     return (f"@{actor} has released "
             + " and ".join(f"@{login}'s expired claim (held {days} day(s))"
                            for login, days in expired)
@@ -364,22 +268,13 @@ def release_reply(expired, actor):
 
 
 def assignment_timeline(pages, relevant):
-    """Map each of `relevant` that is assigned to the event that assigned it.
-
-    Only events naming one of `relevant` are this function's business. The
-    issue's history is unbounded — a deleted account's assigned event, or one
-    from a claim cycle that ended before this one — and a field this function
-    cannot read must leave a login out of the map rather than raise, so the
-    caller bails with an explanation instead of the whole issue going dark.
-    """
+    # A field this function cannot read leaves a login out of the map rather than raise, so the
+    # caller bails with an explanation instead of the whole issue going dark.
     current = {}
-    # GitHub treats logins case-insensitively, so this filter has to as well: an
-    # unassigned event spelling an account differently from the issue payload is
-    # the same signal, and skipping it would leave a stale assigned behind to
-    # win on a stale id and delete a live claim. Keying the map by the
-    # spelling the ISSUE payload used keeps every key of `current` a key of
-    # `confirmed` by construction, so the lookups the caller makes and the
-    # `assignees[]=` DELETE it builds all name the spelling GitHub returned.
+    # Logins are case-insensitive, so an unassigned event spelled differently from the issue payload
+    # is the same signal; skipping it would leave a stale assigned to win and delete a live claim.
+    # Keys use the issue payload's spelling, so the caller's lookups and its `assignees[]=` DELETE
+    # name the spelling GitHub returned.
     spellings = {login.casefold(): login for login in relevant}
     if not isinstance(pages, list):
         raise ValueError("issue events must be an array of pages")
@@ -390,7 +285,6 @@ def assignment_timeline(pages, relevant):
         for event in page:
             if not isinstance(event, dict):
                 raise ValueError("issue events must contain event objects")
-            # Every other event type is none of this action's business.
             if event.get("event") not in ("assigned", "unassigned"):
                 continue
             assignee = event.get("assignee")
@@ -403,9 +297,7 @@ def assignment_timeline(pages, relevant):
             if isinstance(identifier, bool) or not isinstance(identifier, int):
                 continue
             events.append((identifier, event["event"], login, event))
-    # An assign-and-unassign cycle ends at the LAST event recorded for that
-    # login, not the first, which is why the list is replayed into a map
-    # instead of being read for the earliest assignment of each login.
+    # A cycle ends at the LAST event for a login, hence the replay in id order.
     for _, kind, login, event in sorted(events, key=lambda entry: entry[0]):
         if kind == "assigned":
             current[login] = event
@@ -415,20 +307,13 @@ def assignment_timeline(pages, relevant):
 
 
 def mention(logins):
-    """Format assignee logins the way a comment body names them."""
     return ", ".join("@" + login for login in logins)
 
 
 def control_escape(text):
-    """Escape every C0/C1 control character in text as its \\xNN spelling.
-
-    C0 is U+0000-U+001F and C1 is U+0080-U+009F, and ESC (U+001B) is the
-    motivating one: the Actions run log renders ANSI sequences, so a raw
-    control character in a declined line recolours or swallows the log's
-    own diagnosis instead of being shown, and the reply carries the same
-    character into the posted comment. Text with no control character is
-    returned unchanged, so a plain decline reads as its text was written.
-    """
+    # ESC (U+001B) is the motivating case: the Actions run log renders ANSI sequences, so a raw
+    # control character in a declined line recolours the log, and the reply carries it into the
+    # posted comment.
     return re.sub(
         "[\x00-\x1f\x80-\x9f]",
         lambda found: f"\\x{ord(found.group()):02x}",
@@ -437,15 +322,10 @@ def control_escape(text):
 
 
 def quote_attempt(text):
-    """Quote text in a CommonMark code span the text cannot close.
-
-    Backslash escapes do not work inside a code span, so the opening
-    delimiter is a backtick run one longer than the longest run in the
-    text: a span closes only at a run of exactly equal length, so no
-    backtick in the text can end it, and the reply's fixed guidance stays
-    outside the span. A text with no backtick is quoted as `text`, the
-    shape every existing decline reply pins.
-    """
+    # Backslash escapes do not work in a code span, and a span closes only at a backtick run of
+    # exactly equal length, so a delimiter one longer than the longest run in the text cannot be
+    # ended by it. A text with no backtick is quoted as `text`, the shape every existing decline
+    # reply pins.
     longest = max(map(len, re.findall(r"`+", text)), default=0)
     if longest == 0:
         return f"`{text}`"
@@ -477,32 +357,17 @@ def main():
     repo = input_env("REPOSITORY")
     actor = input_env("ACTOR")
 
-    # Every reply is authored by the account the token posts as, so a caller
-    # that configured a user token re-triggers this action with its own
-    # replies: the Bot prefilter only stops accounts GitHub marks Bot, and a
-    # reply quoting `/unclaim` is then answered with itself forever. `/user`
-    # is the token's own account where it has one, available before this
-    # action has ever assigned on the issue — the assignment-event
-    # attribution below needs an assignment the action already made, and the
-    # loop has to be broken before the first reply, including on issues
-    # assigned by hand. When the commenter is that account nothing is posted
-    # and nothing is assigned, so the loop's first turn can never happen;
-    # the decline is silent because a posted refusal would itself be the
-    # next turn.
+    # Every reply is authored by the token's account, so a user token would re-trigger this action
+    # with its own replies (the Bot prefilter stops only accounts GitHub marks Bot) and a reply
+    # quoting `/unclaim` would be answered with itself forever. `/user` is available before the
+    # action has ever assigned on the issue, which the assignment-event attribution below is not, so
+    # the loop is broken here, silently: a posted refusal would be the next turn.
     identity = own_identity()
-    # identity is None for one answer only: the token has no user account
-    # behind it, because `/user` refused it with the documented
-    # installation-token message — the default `${{ github.token }}` is an
-    # App installation token, whose own comments are Bot-typed, so the User
-    # check above has already refused the only account those replies could
-    # come from and the loop is impossible without this comparison. Every
-    # other `/user` failure ends the run inside own_identity, before
-    # anything is posted or assigned, so reaching this comparison at all
-    # already means an identity was established rather than assumed.
-    #
-    # GitHub logins are case-insensitive, and the comment event and /user
-    # can spell one account with different letter cases; the comparison
-    # folds both sides the way assignment_timeline's spellings map does.
+    # identity is None only when `/user` refused an App installation token (the default `${{
+    # github.token }}`), whose comments are Bot-typed and already refused by the User check above.
+    # Every other `/user` failure ends the run inside own_identity, before anything is posted.
+    # Logins are case-insensitive and the comment event and /user can differ in case, so both sides
+    # fold.
     if identity is not None and actor.casefold() == identity.casefold():
         print("commenter is the token's own account: " + identity)
         return 0
@@ -514,10 +379,9 @@ def main():
         raise ValueError("invalid repository: expected owner/name")
 
     raw = input_env("MAX_CLAIMS")
-    # A value this run cannot read must fail it loudly rather than cap
-    # nothing, cap the wrong role, or let a repeated entry win silently.
-    # The single token -1 is the disabled default; every other value is a
-    # comma-separated map of ROLE=CAP pairs.
+    # An unreadable value fails the run loudly rather than cap nothing, cap the wrong role, or let a
+    # repeated entry win silently. -1 is the disabled default; otherwise a comma-separated map of
+    # ROLE=CAP pairs.
     malformed = "invalid max-claims: expected -1 or comma-separated ROLE=CAP pairs"
     if raw == "-1":
         caps = None
@@ -528,24 +392,20 @@ def main():
             if not re.fullmatch(r"[a-z]+=-?[0-9]+", entry):
                 raise ValueError(malformed)
             role, _, cap_text = entry.partition("=")
-            # Custom repository roles cannot be named (the README documents
-            # the fold to the base level), so these five are the only keys.
+            # Custom repository roles cannot be named (README: the fold to the base level), so these
+            # five are the only keys.
             if role not in ("read", "triage", "write", "maintain", "admin"):
                 raise ValueError(malformed)
             cap = int(cap_text)
-            # Below -1 names no cap this action can act on, and a repeated
-            # role would make the effective cap depend on entry order.
+            # Below -1 names no cap this action can act on, and a repeated role would make the cap
+            # depend on entry order.
             if cap < -1 or role in caps:
                 raise ValueError(malformed)
             caps[role] = None if cap == -1 else cap
 
     raw_expire = input_env("EXPIRE")
-    # The same grammar as max-claims: the single token -1 is the disabled
-    # default, so with nothing configured no expiry code runs at all. The
-    # unit is days. A 0 would expire every claim the moment it is made, so
-    # it is refused as loudly as every other value this run cannot read —
-    # an empty value or a unit suffix fails the same way the max-claims map
-    # fails its unparseable entries.
+    # Same grammar as max-claims: -1 is the disabled default, so with nothing configured no expiry
+    # code runs. The unit is days; 0 would expire every claim as it is made, so it is refused.
     malformed_expire = "invalid expire: expected -1 or a positive integer of days"
     if raw_expire == "-1":
         expire_days = None
@@ -559,82 +419,53 @@ def main():
     endpoint = f"repos/{repo}/issues/{issue}"
 
     def say(body):
-        # A reply too long for GitHub to accept is replaced by one the
-        # commenter can act on rather than by its first MAX_COMMENT
-        # characters: a reply cut where it lands says less than no reply.
-        #
-        # What makes that sentence correct here is that only the two replies
-        # which quote the commenter's own body can get this far. Everything
-        # else say() is handed is bounded by GitHub rather than by a stranger:
-        # `@{actor}` is a login of at most 39 characters, and the assignee list
-        # is at most ten of them. A reply built from anything else that a
-        # commenter could grow would land in the same sentence and tell its
-        # reader to type `/claim`, which would be wrong — so that is the thing
-        # to check before adding one.
-        #
-        # The replacement is bounded by construction, so it never needs
-        # replacing itself.
+        # A reply too long for GitHub is replaced by one the commenter can act on: a reply cut where
+        # it lands says less than none. This holds because only the two replies quoting the
+        # commenter's own body can get this far; everything else say() is handed is bounded by
+        # GitHub (`@{actor}` is at most 39 characters, the assignee list at most ten). Check that
+        # before adding a reply built from anything a commenter could grow. The replacement is
+        # bounded by construction.
         if len(body) > MAX_COMMENT:
             body = (f"I could not answer that here: the answer would be longer "
                     f"than GitHub allows in a comment ({MAX_COMMENT} "
                     f"characters). Comment `/claim`, `/unclaim` or `/release` "
                     f"on its own, optionally followed by the issue number, for "
                     f"example `/claim {issue}` or `/claim #{issue}`.")
-        # The body travels on stdin: a maximum-size comment does not fit in an
-        # argument list, and an argv that cannot hold it takes the whole run
-        # down with E2BIG before any API call is made. This is a different
-        # failure from the ceiling above, which is about the body's length and
-        # not about how it is carried; neither fix replaces the other.
+        # The body travels on stdin: a maximum-size comment does not fit in an argument list, and
+        # E2BIG would take the run down before any API call. That is separate from the length
+        # ceiling above.
         gh(f"{endpoint}/comments", "--input", "-", "--silent",
            stdin=json.dumps({"body": body}))
 
-    # The number must share the command's line: a body with a newline is
-    # prose, not a command followed by a number on the next line.
+    # The number must share the command's line: a newline makes it prose.
     match = re.fullmatch(r"(/claim|/unclaim|/release)(?:[ \t\v\f]+#?([0-9]+))?", command)
-    # The replies below quote the command words, so a caller that triggers on
-    # its own comments would answer its reply with itself; the token-identity
-    # refusal above is what stops that, since a reply can never come from a
-    # different account than the token posts as.
     if match is None:
-        # A comment is an attempt at a command only where a line of it STARTS
-        # with a command word — the word, then whitespace or the end of the
-        # line. A word inside a URL, a path or a sentence is a mention, not
-        # an attempt, and answering prose would draw a reply to whatever line
-        # came first. CRs are already gone above, so a line ends at the newline
-        # and a Windows client's `/claim\r` still ends with the word. The scan
-        # is case-sensitive because the exact match above is. The topmost match
-        # wins because it is the attempt the commenter made first, and the
-        # reply names the line it was on rather than repeating the comment's
-        # first line, which may hold no command word at all.
+        # An attempt is a line that STARTS with a command word, then whitespace or the end of the
+        # line; a word inside a URL, path or sentence is a mention, and answering prose would draw a
+        # reply to whatever line came first. CRs are gone above, so a Windows client's `/claim\r`
+        # still ends with the word. Case-sensitive like the exact match. The topmost match wins as
+        # the commenter's first attempt, and the reply names its line rather than the comment's
+        # first line, which may hold no command word.
         for number, line in enumerate(command.split("\n"), 1):
             started = re.match(r"(/claim|/unclaim|/release)(?:[ \t\v\f]|$)", line)
             if started is None:
                 continue
             word = started.group(1)
-            # The line reaches two sinks that render control characters
-            # instead of showing them: the Actions run log executes ANSI
-            # escapes, and the reply carries the line into the posted
-            # comment. Both take the \xNN spellings.
+            # Two sinks render control characters instead of showing them: the run log executes ANSI
+            # escapes, and the reply carries the line into the posted comment.
             escaped = control_escape(line)
             print(f"not a command: {word} on line {number}: {escaped}")
-            # A backslash escape does not work inside a code span, so the
-            # span's delimiter is a backtick run one longer than the longest
-            # run in the line: a span closes only at a run of exactly equal
-            # length, so nothing in the line can end it.
             quoted = quote_attempt(escaped)
             say(f"Not a command: `{word}` on line {number}: {quoted}. "
                 "Comment one of `/claim`, `/unclaim` or `/release` on its "
                 "own, optionally followed by the issue number, for example "
                 f"`/claim {issue}` or `/claim #{issue}`.")
             return 1
-        # No line even starts with a command word: nothing here is an attempt
-        # to run one, and a reply to it would be a reply to prose. The run
-        # ends quietly, the way a bot's comment is skipped.
+        # Nothing here attempts a command; a reply would be a reply to prose.
         print("no line starts with a command word")
         return 0
-    # Compare the digit strings, never through int(): a comment can carry
-    # more digits than int() will convert, and the mismatch reply below is
-    # the answer such a comment must still get.
+    # Compare the digit strings, never through int(): a comment can carry more digits than int()
+    # converts, and it must still get the mismatch reply.
     if match.group(2) is not None and match.group(2).lstrip("0") != issue.lstrip("0"):
         say(f"`{command}` names issue {match.group(2)}, but this comment is on "
             f"issue {issue}. Comment `{match.group(1)}` (or "
@@ -655,11 +486,9 @@ def main():
     if command in ("/unclaim", "/release"):
         if actor not in assignees:
             if expire_days is not None and assignees:
-                # Privileged release of an expired claim: role first (the
-                # same lookup the cap path does), then timeline → proof →
-                # expiry → act. Anyone below write gets today's refusal with
-                # no timeline call at all; so does an issue holding nothing,
-                # which cannot have anything expired on it.
+                # Privileged release of an expired claim: role first (the same lookup as the cap
+                # path), then timeline, proof, expiry. Anyone below write, and an issue holding
+                # nothing, gets the plain refusal with no timeline call.
                 role = actor_role(repo, actor)
                 if role in ("write", "maintain", "admin"):
                     current = assignment_timeline(json.loads(
@@ -685,7 +514,6 @@ def main():
             say(f"@{actor} you are not assigned to this issue, "
                 "so there is nothing to give up.")
             return 0
-        # DELETE names exactly one login so every other assignee stays.
         gh("-X", "DELETE", f"{endpoint}/assignees",
            "-f", f"assignees[]={actor}", "--silent")
         say(f"Unassigned @{actor}.")
@@ -695,12 +523,9 @@ def main():
         if actor in assignees:
             say(f"@{actor} you already have this one.")
             return 0
-        # Takeover of an expired claim: proof → expiry → cap → act. The
-        # proof runs first so an unattributable issue is never touched, the
-        # expiry second so an in-window claim costs no role or search call,
-        # the cap third so a takeover obeys the same limits a fresh claim
-        # would — and whenever nothing proves expired, the refusal is
-        # exactly the one today's code posts.
+        # Takeover of an expired claim runs proof, expiry, cap, act. Proof first so an
+        # unattributable issue is never touched, expiry second so an in-window claim costs no role
+        # or search call, cap third so a takeover obeys the limits a fresh claim would.
         expired = []
         if expire_days is not None:
             current = assignment_timeline(json.loads(
@@ -720,7 +545,6 @@ def main():
             say(refusal)
             return 0
         for login, days in expired:
-            # One login per DELETE keeps the rest; each is logged as it goes.
             gh("-X", "DELETE", f"{endpoint}/assignees", "-f", f"assignees[]={login}", "--silent")
             print("removed expired claim of " + holders_log([(login, days)]))
         # Only the POST's response says whether ITS assignment was accepted;
@@ -740,25 +564,18 @@ def main():
         say(takeover_reply(expired, actor))
         return 0
 
-    # An unnamed role and an explicit -1 both fall through: unlimited, no
-    # search call. The cap governs only the /claim paths — fresh and
-    # takeover alike — it never counts against, blocks or removes a manual
-    # assignment.
+    # An unnamed role and an explicit -1 both mean unlimited, with no search call. The cap governs
+    # only the /claim paths, never a manual assignment.
     refusal = cap_reply(repo, actor, caps) if caps is not None else None
     if refusal is not None:
         say(refusal)
         return 0
 
-    # Assigning is additive: a second claimant is added beside the first rather
-    # than refused, so two runs that both read an empty assignee list can both
-    # write and leave the issue held twice. The POST's own body is the only
-    # place this run can learn whether ITS assignment was accepted — a peer
-    # that removes this login before the re-read is then indistinguishable from
-    # GitHub declining the assignee, and the run would blame the commenter's
-    # account for a race it lost. The POST is reached only when the first
-    # snapshot held nobody, so every assignee confirmed below arrived after
-    # that read: the removals below reach only recent assignees, and only
-    # when every one of them is a write the action made itself.
+    # Assigning is additive, so two runs that both read an empty assignee list can both write and
+    # leave the issue held twice. Only the POST's own body says whether THIS assignment was
+    # accepted: a peer removing this login before the re-read looks the same as GitHub declining,
+    # and the run would blame the commenter's account for a race it lost. The POST runs only when
+    # the first snapshot held nobody, so every assignee confirmed below arrived after that read.
     assigned = assignee_logins(json.loads(
         gh("-X", "POST", f"{endpoint}/assignees", "-f", f"assignees[]={actor}")))
     if actor not in assigned:
@@ -774,78 +591,56 @@ def main():
         say(f"Assigned to @{actor}.")
         return 0
     if not confirmed:
-        # Every assignment this run can see has been removed by somebody else,
-        # so there is nobody to name and nothing to settle.
+        # Somebody else removed every assignment this run can see.
         say(f"@{actor} nothing is assigned to this issue any more.")
         return 0
-    # The order comes from the issue's events, not from the assignee list,
-    # because the list carries no order: {alice, bob} read by two runs that
-    # both POSTed, and {bob, alice} read by a run that finished second, are
-    # the same list, and any rule over the list alone breaks one of them.
-    # Every quantity below is a function of the whole confirmed set, so two
-    # runs reading the same state settle it the same way. Nothing here may be
-    # derived from which login is running: a partition that depends on that is
-    # not one the other run shares, and the two runs then take opposite
-    # branches of the same state. If every confirmed assignee's current
-    # assignment was made by the same assigner, and that assigner is this
-    # action's own — the account the token writes as, or, for the default
-    # token, github-actions[bot] — the earliest of them wins; if not, a write
-    # this action cannot claim is among them and the action cannot say
-    # which, so it does nothing. The earliest assignment is the one no run
-    # removes, so the first
-    # claimant is permanent; every later one is removed by a run that read it
-    # beside an earlier claim, or by its own run, and a run that never reaches
-    # its own re-read is removed by whichever run does reach one while the
-    # contest is still live, and by nothing else.
+    # The order comes from the issue's events: the assignee list carries none ({alice, bob} and
+    # {bob, alice} are the same list), and any rule over the list alone breaks one of two runs.
+    # Every quantity below is a function of the whole confirmed set, never of which login is
+    # running, so two runs reading the same state settle it the same way. If every confirmed
+    # assignee's current assignment came from one assigner that is this action's own (the token's
+    # account, or github-actions[bot] for the default token), the earliest wins; otherwise a write
+    # this action cannot claim is among them and it does nothing. The earliest assignment is never
+    # removed by any run; every later one is removed by a run that read it beside an earlier claim,
+    # by its own run, or by whichever run reaches a re-read while the contest is live.
     current = assignment_timeline(json.loads(
         gh("--paginate", "--slurp", f"{endpoint}/events?per_page=100")),
         confirmed)
-    # One shared identity is still not attribution: it has to be THIS
-    # token's own write. With a user identity the events' assigner must be
-    # it, in either letter case; with no user identity the token is an App
-    # installation, and only the default token's account is recognised. A
-    # maintainer who hand-assigned every holder inside the window shares one
-    # identity that is neither, and nothing is removed — their assignment is
-    # not the action's to take away. The tie-break and the expiry paths
-    # prove this through the same helper, so the three can never drift.
+    # One shared identity is not attribution: it must be THIS token's own write (the user identity
+    # in either case, or for an installation token only the default token's account). A maintainer
+    # who hand-assigned every holder inside the window shares an identity that is neither, and
+    # nothing is removed. The tie-break and expiry paths prove this through the same helper.
     if not assignments_are_ours(current, confirmed, identity):
-        # A login with no readable current event, an event naming no assigner,
-        # assigners that disagree, or one naming somebody else: the writes on this
-        # issue cannot be attributed to this action, and changing nothing is
-        # the only answer that cannot destroy an assignment the action did
-        # not make.
+        # These writes cannot be attributed to this action; changing nothing cannot destroy an
+        # assignment it did not make.
         others = [login for login in confirmed if login != actor]
         if actor in confirmed:
             advice = ("Comment `/unclaim` (or `/release`) if you are giving up "
                       "yours.")
         else:
-            # `/unclaim` would answer that there is nothing to give up, which
-            # is the one thing this commenter does not need to be told twice.
+            # `/unclaim` would only say there is nothing to give up.
             advice = "You are not assigned to this issue."
         say(f"@{actor} this issue is assigned to {mention(others)}. This run "
             f"could not prove every assignment on it was made by this "
             f"action, so no assignment was changed. {advice}")
         return 1
 
-    # (id, login) is a total order, so two events sharing an id settle the same
-    # way in every run rather than leaving a pair behind.
+    # (id, login) is a total order, so two events sharing an id settle the same way in every run.
     def order(login):
         return (current[login]["id"], login)
 
     winner = min(confirmed, key=order)
     removed = sorted((login for login in confirmed if login != winner), key=order)
     for login in removed:
-        # DELETE names exactly one login so every other assignee stays.
         gh("-X", "DELETE", f"{endpoint}/assignees",
            "-f", f"assignees[]={login}", "--silent")
     if winner != actor:
         say(f"You and @{winner} claimed this issue at the same time, and "
             f"@{winner} holds it, so your claim was released.")
         return 0
-    # `removed` cannot be empty here: it is everyone but the winner out of a
-    # confirmed list of two or more, since confirmed == [actor] returned above.
-    # The branch is kept so that a future narrowing which empties it posts no
-    # winner's claim rather than one the issue does not have.
+    # `removed` is never empty here (confirmed holds two or more, since `confirmed == [actor]`
+    # returned above); the branch stays so a future narrowing that empties it posts no winner's
+    # claim rather than one the issue does not have.
     if removed:
         were = "were" if len(removed) > 1 else "was"
         that = ("those assignments were" if len(removed) > 1
@@ -870,10 +665,7 @@ if __name__ == "__main__":
         print(error, file=sys.stderr)
         sys.exit(1)
     except OSError as error:
-        # A failure to reach the API at all — no gh to execute, a descriptor
-        # closed under it — is news about this run, and a run log is where a
-        # maintainer reads news. This reports it in the same terms as the
-        # refusals above; it does not answer the comment that provoked it, and
-        # no exception handler here can.
+        # A failure to reach the API at all (no gh to execute, a closed descriptor) is reported like
+        # the refusals above; it does not answer the comment.
         print(f"could not reach the API: {error}", file=sys.stderr)
         sys.exit(1)
