@@ -1,52 +1,39 @@
 name: actionlint
 
-# The gate on the gates. Everything else in .github/workflows is unreviewed
-# code that runs with a repository token, and a mistake in it fails in ways
-# the other gates structurally cannot catch: a workflow with a typo in an
-# `if:` expression does not go red, it silently stops running.
-#
-# Two tools, because they answer different questions:
+# The gate on the gates: a workflow with a typo in an `if:` expression does
+# not go red, it silently stops running, which no other gate catches.
 #
 #   actionlint — is this workflow WELL-FORMED? Schema, expression syntax,
-#   context availability (`github.event.review` on a push event),
 #   `runs-on` labels, and shellcheck over every `run:` block, which is where
 #   most real bugs live.
 #
 #   zizmor — is this workflow SAFE? Script injection through `${{ }}` in a
-#   `run:` block, over-broad `permissions:`, credential persistence after
-#   checkout, unpinned action references.
+#   `run:` block, over-broad `permissions:`, unpinned action references.
 #
 # Both tools are pinned by hash, not version alone: actionlint is verified
 # against its release checksum before it runs, and zizmor installs through
-# the hash-pinned requirements.txt beside this workflow, because a linter
-# that runs before every other gate is a supply-chain position worth
-# defending.
+# hash-pinned requirements, because a linter that runs before every other
+# gate is a supply-chain position.
 #
 # Suppressions belong at the offending line as a `# zizmor: ignore[rule]`
-# comment WITH a justification, never as a raised
-# --min-severity here: a threshold silences the next finding too, and the
-# next one is the one nobody has thought about yet.
+# comment WITH a justification, never as a raised --min-severity: a
+# threshold silences the next finding too.
 
 on:
   push:
-    # Default branch only: a pull-request head already gets one run from
-    # the `pull_request` event below, and an unfiltered `push` schedules
-    # the same commit a second time under a different ref, which the
-    # `concurrency` group cannot collapse.
+    # Default branch only: an unfiltered `push` schedules a pull-request
+    # head a second time under a different ref, which `concurrency` cannot
+    # collapse.
     branches: [main]
-    # Deny-list, not an allow-list: under an allow-list, a new path this gate
-    # should read silently stops triggering it. The job reads every
-    # .github/workflows/*.yml, .github/workflows/requirements.txt (the
+    # Deny-list, not allow-list: a new path this gate should read would
+    # silently stop triggering it. The job reads .github/workflows/*.yml,
+    # .github/workflows/requirements.txt (the
     # hash-pinned zizmor install), and action.yml (linted and zizmor-audited
-    # via the generated workflow), so none of those belongs in a skip list.
-    # The four names below are documentation nothing in this job reads.
+    # via the generated workflow). The four names below are never read.
     paths-ignore: [CONTRIBUTING.md, CODE_OF_CONDUCT.md, SECURITY.md, LICENSE]
-  # Deliberately unfiltered by path. This job is a REQUIRED status check on
-  # main, and GitHub never reports a required check whose workflow did not
-  # run -- it waits for it forever. A path filter here therefore does not
-  # skip the check on a documentation-only pull request, it blocks that pull
-  # request from ever merging. The job is seconds long, so running it on
-  # every pull request is cheaper than the failure mode it removes.
+  # Unfiltered by path: this is a REQUIRED check on main, and GitHub waits
+  # forever for a required check whose workflow did not run, so a path filter
+  # would block documentation-only pull requests from merging.
   pull_request:
   workflow_dispatch:
 
@@ -64,10 +51,8 @@ jobs:
 
     env:
       # Fork release, not stock rhysd/actionlint: upstream v1.7.12 plus three
-      # patches, one adding GitHub's documented `queue` key
-      # under `concurrency` (single|max). Stock 1.7.12 is the latest
-      # upstream release and false-reds the `queue: max` this repository
-      # recommends in its README Install block and brings to its own
+      # patches, one adding GitHub's `queue` key under `concurrency`. Stock
+      # 1.7.12 false-reds the `queue: max` this repository uses in its own
       # claim.yml (upstream issue rhysd/actionlint#657 tracks the key).
       # Return to rhysd's own release once it ships the key.
       CLAIM_ACTIONLINT_VERSION: 1.7.12-queue.3
@@ -86,9 +71,8 @@ jobs:
           python-version: "3.15"
 
       - name: Install actionlint
-        # Downloaded and checksum-verified rather than piped from the
-        # install script: `curl | bash` would make this job trust whatever
-        # that URL serves at run time.
+        # Checksum-verified, not `curl | bash`, which would trust whatever
+        # the URL serves at run time.
         run: |
           tarball="actionlint_${CLAIM_ACTIONLINT_VERSION}_linux_amd64.tar.gz"
           .github/scripts/download.sh \
@@ -99,23 +83,18 @@ jobs:
 
       - name: Install zizmor
         id: install_zizmor
-        # --require-hashes verifies every artifact against the sha256 in
-        # requirements.txt: a version pin alone still installs whatever
-        # artifact the index serves for that version. The `--upgrade pip`
-        # line is gone for the same reason -- it installed whatever bytes
-        # the index served, unpinned, and the pip setup-python provides is
-        # far newer than --require-hashes needs.
+        # --require-hashes checks every artifact against requirements.txt: a
+        # version pin alone installs whatever the index serves. No
+        # `--upgrade pip` for the same reason; setup-python's pip suffices.
         run: |
           .github/scripts/retry.sh python3 -m pip install --require-hashes --only-binary=:all: -r .github/workflows/requirements.txt
 
       - name: actionlint
         id: actionlint
         # actionlint accepts workflows, not a composite action as a top-level
-        # file. The local uses step checks action metadata; the copied steps
-        # expose its expressions and shell blocks to the same checks as CI.
-        # This generated workflow is lint input only and is never executed.
-        # The runner image's yq reads action.yml and the workflow is written
-        # as JSON, which is YAML too, so the job installs no YAML library.
+        # file, so the steps are copied into a generated workflow that is lint
+        # input only and never executed. JSON is YAML, so the runner's yq
+        # suffices.
         run: |
           python3 - <<'PYTHON'
           import json
@@ -146,13 +125,9 @@ jobs:
 
       - name: zizmor
         # Runs even when actionlint is red, so one push reports both gates —
-        # without hiding either tool's verdict. Not when the install
-        # itself failed, which would report a tool bug as a
-        # clean audit.
+        # but not after a failed install, which would read as a clean audit.
         if: ${{ !cancelled() && steps.install_zizmor.outcome == 'success' }}
         env:
-          # Enables the online audits (resolving action refs, checking for
-          # known-vulnerable action versions). Read-only, and this workflow
-          # declares contents: read.
+          # Enables the online audits (action refs, vulnerable versions).
           GH_TOKEN: ${{ github.token }}
         run: zizmor --no-progress .github/workflows/ action.yml

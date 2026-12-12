@@ -21,7 +21,7 @@ def git(tree, *args):
 def commit(tree, path, subject):
     with open(tree / path, "a", encoding="utf-8") as handle:
         handle.write(f"a change for {subject}\n")
-    # -f: the copied .gitignore denies by default, NOTES.md included.
+    # -f: the copied .gitignore denies by default.
     git(tree, "add", "-f", "--", path)
     git(tree, "commit", "--quiet", "-m", subject)
 

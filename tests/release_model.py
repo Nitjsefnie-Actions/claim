@@ -44,7 +44,7 @@ dispatch = load("release_dispatch", root / "scripts/ci/release_dispatch.py")
 guard = load("version_guard", root / "scripts/ci/version_guard.py")
 
 
-# What a release waits on comes from the branch rules, minus PR-only rows.
+# PR-only rows (the "gate" context) are not waited on by a release.
 rules = [
     {"type": "deletion"},
     {"type": "required_status_checks",
@@ -67,7 +67,7 @@ except ValueError:
     pass
 
 
-# Which rows a release judges: the producing run decides, not the name.
+# The producing run decides which rows a release judges, not the check name.
 SHA = "a" * 40
 OTHER = "b" * 40
 
@@ -119,10 +119,8 @@ assert not gate.unmet_required(
     ["completed\tsuccess\tshellcheck\tgithub-actions"], {"shellcheck"})
 
 
-# A dispatch run is recorded against the branch tip, so it is absent from a
-# listing filtered by head SHA: with no path handed in, this workflow's own
-# run is resolved from the listing by run id, and every row it produced is
-# dropped by its path. A row whose run cannot be read is judged, not shed.
+# A dispatch run is recorded against the branch tip, so a listing filtered by head SHA lacks it:
+# with no path given, resolve it by run id. A row whose run cannot be read is judged, not shed.
 nothing, _ = gate.select([check("release (verify)", "completed", "failure",
                                 "https://x/actions/runs/4/job/4")],
                          runs, SHA, "4", "release", None, set())
@@ -132,8 +130,6 @@ unread, _ = gate.select([check("release", "completed", "failure",
                         runs, SHA, "4", "release", None, set())
 assert [line.split("\t")[2] for line in unread] == ["release"], unread
 
-# A dispatch row is judged when the same workflow also gates this commit,
-# and skipped when it does not.
 dispatch_runs = [run(7, "workflow_dispatch", ".github/workflows/tests.yml"),
                  run(8, "workflow_dispatch", ".github/workflows/scorecard.yml"),
                  run(1, "push", ".github/workflows/tests.yml")]
@@ -143,7 +139,6 @@ rows, _ = gate.select(
     dispatch_runs, SHA, None, "release", None, set())
 assert [line.split("\t")[2] for line in rows] == ["dispatch gate"], rows
 
-# Dispatch decisions and the successor main is raised to.
 assert dispatch.decide("3.1.0", False, False).ok
 assert not dispatch.decide("3.1.0", True, False).ok
 assert not dispatch.decide("3.1.0", False, True).ok
@@ -164,7 +159,6 @@ assert not guard.decide("v3.1.0-dev", False).ok
 assert not dispatch.decide("3.1.0-dev", False, False).ok
 
 
-# The wiring: who triggers a release, what it waits on, what is pushed.
 version = read("VERSION").strip()
 assert version.endswith("-dev") or os.environ.get("GITHUB_EVENT_NAME") != "pull_request", (
     f"VERSION is {version!r}: merging must cut no release until it loses -dev")
@@ -180,9 +174,8 @@ lines = release.splitlines()
 
 
 def holds(condition, facts):
-    """An `if:` as GitHub decides it: `||` of `&&` of comparisons, strings compared
-    case-blind and an unset value reading ''; any other shape, a parenthesis inside
-    an arm included, is refused rather than guessed."""
+    # GitHub compares strings case-blind and reads an unset value as ''; a shape beyond `||` of `&&`
+    # of comparisons is refused rather than guessed.
     def compare(term):
         match = re.fullmatch(r"([\w.]+) (==|!=) '([^']*)'", term)
         assert match, f"release.yml: an `if:` term this model cannot decide: {term!r}"
@@ -192,7 +185,6 @@ def holds(condition, facts):
 
 
 def step(name):
-    """A step's `if:` and its `run:` body, as the runner receives them."""
     block = list(itertools.takewhile(lambda line: not line.startswith("      - "),
                                      lines[lines.index(f"      - name: {name}") + 1:]))
     script = block[block.index("        run: |") + 1:]
@@ -201,8 +193,7 @@ def step(name):
 
 
 def execute(name, answers=(), **given):
-    """Run a step under the runner's `bash -eo pipefail`, `gh` answering only `answers`
-    ((substring, output, status)) and failing every call they miss."""
+    # `answers` is (substring, output, status); any gh call they miss fails.
     with tempfile.TemporaryDirectory() as cell:
         arms = ""
         for index, (needle, output, status) in enumerate(answers):
@@ -225,7 +216,6 @@ def execute(name, answers=(), **given):
                 written.read_text() if written.exists() else "")
 
 
-# Who releases: a dispatch, or a green push to main; nothing else.
 job_if = " ".join(line.strip() for line in itertools.takewhile(
     lambda line: line.startswith("      "), lines[lines.index("    if: >-") + 1:]))
 for case, cuts in ((("push", "main", "success"), True), (("push", "x", "success"), False),
@@ -235,7 +225,6 @@ for case, cuts in ((("push", "main", "success"), True), (("push", "x", "success"
               for key, value in zip(("event", "head_branch", "conclusion"), case)}
     assert holds(job_if, {"github.event_name": "workflow_run", **fields}) is cuts, case
 
-# A -dev VERSION reads as a prerelease, and the create step skips it.
 for content, prerelease in (("3.1.0-dev\n", "dev"), ("3.1.0\n", "")):
     code, printed, out = execute("Read and validate VERSION",
                                  [(f"contents/VERSION?ref={SHA}", content, 0)])
@@ -243,7 +232,6 @@ for content, prerelease in (("3.1.0-dev\n", "dev"), ("3.1.0\n", "")):
     fields = {"github.event_name": "workflow_run", "steps.version.outputs.prerelease": prerelease}
     assert holds(step("Create the release")[0], fields) == (prerelease == ""), prerelease
 
-# Each refusal runs beside the green it guards, and is told by what it says.
 for ref, code in (("refs/heads/main", 0), ("refs/heads/feature", 1)):
     assert execute("Refuse a dispatch that is not on main", CLAIM_REF=ref)[0] == code, ref
 TAG, NOTE = "git/ref/tags/v9.9.9", "releases/tags/v9.9.9"

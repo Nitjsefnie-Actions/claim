@@ -8,8 +8,7 @@ import sys
 
 root = Path(sys.argv[1])
 action = (root / "action.yml").read_text()
-# Pin this small manifest's explicit layout rather than adding a YAML dependency.
-# Full YAML/schema validation belongs to the actionlint workflow.
+# Explicit layout pin instead of a YAML dependency; actionlint validates the schema.
 lines = "\n".join(line for line in action.splitlines()
                   if line.strip() and not line.lstrip().startswith("#"))
 inputs, runs = lines.split("\nruns:\n")

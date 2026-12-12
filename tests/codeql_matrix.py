@@ -1,87 +1,25 @@
 #!/usr/bin/env python3
-"""The CodeQL matrix pin, over .github/workflows/codeql.yml.
-
-The no-package-install rule stands (CONTRIBUTING's promise), so this pin
-is not a parser: it is a guard that reads only the lines the pin depends
-on and refuses rather than parses. It claims no grammar for the file
-beyond those lines, so it cannot drift from YAML's grammar -- it never
-models one.
-
-The lines the pin depends on, and the only lines it reads:
-
-  - the anchor chain `jobs:` / `  analyze:` / `    strategy:` /
-    `      matrix:` / `        include:` / `    steps:`, each a bare key at
-    exactly that indentation, exactly once in the file, in that order;
-  - exactly one `    name:` under the job;
-  - the matrix entries under `include:`: dash lines
-    `          - language: <plain>` / `          - build-mode: <plain>`,
-    continued by `            <key>: <plain>` lines, and nothing else
-    between `include:` and `steps:`;
-  - the `        uses:` line naming each guarded step, counted to pin
-    exactly one `github/codeql-action/init@` step and one
-    `github/codeql-action/analyze@` step;
-  - inside each of those two steps: one bare `        with:` and exactly one
-    `          languages:` / `          category:` line, value exact.
-
-Everything else -- comments, blank lines, triggers, the job's other keys,
-every other step -- is outside the pin and outside the reading.
-
-Refusal is the channel for "this file is not in the shape the pin admits":
-a `Refused` becomes exit 3 with the offending line quoted, and never falls
-back to a plausible answer. The semantic claims -- every entry complete,
-python among the languages, the value consumed at three places -- are
-assertions, red the ordinary way.
-
-The admitted VALUE shape is a plain scalar only: no quotes, no tag, no
-anchor, no alias, no merge key, no flow collection, no `: ` inside the
-value, no trailing comment. Two file-wide refusals close what the narrow
-reading cannot: no block scalar anywhere in the workflow, and no tab in any
-line's indentation. A value or layout a maintainer wants to spell another
-way is a deliberate edit to this pin, not a new case in its reading.
-
-Why the file-wide refusals close the swallowed-structure false greens: a
-block scalar's body carries no flow
-punctuation and spans every column below its key, so nothing about a line
-proves where YAML ends and the scalar begins -- a body can host a copy of a
-pinned line (`run: |` in a guarded step hosting `languages:` at the with
-indent) and the pin reading only its own lines cannot tell the copy from
-the original. Refusing the construct outright is the arm that closes the
-class: a block-scalar header is line-final, its header comment is stripped
-before the check, and the check splits at the last colon, so a line whose
-YAML value is a block scalar always presents the indicator as the head -- no
-spelling of the construct reaches the pin as structure. A flow collection
-can span lines at any column, but every line
-inside it carries flow punctuation, which no bare anchor and no
-`- key: value` entry line does, so the shapes the pin reads cannot be
-reproduced inside one. The remaining limits, stated rather than assumed:
-
-  - `${{ }}` is normalised for inner spacing everywhere it occurs and
-    resolved nowhere, so `matrix . language` reads unequal to
-    `matrix.language` -- that direction reddens, never greens.
-  - An anchor is never resolved and an alias never followed; both refuse at
-    a read line.
-  - It reads no trigger, but no trigger key may carry a block scalar
-    (nothing in the file may): an `on: |` hosting the job tree as inert
-    text is refused by the file-wide arm.
-"""
+"""The CodeQL matrix pin, over .github/workflows/codeql.yml."""
 
 from pathlib import Path
 import re
 import sys
 from typing import NoReturn
 
+# No YAML parser (CONTRIBUTING forbids package installs): the pin reads only the lines it depends
+# on, and a `Refused` (exit 3) quotes the offending line. Values must be plain scalars. A block
+# scalar anywhere and a tab in any indentation are refused file-wide: a block-scalar body can host a
+# copy of a pinned line, and nothing about a line proves where the scalar begins.
+
 FILE = ".github/workflows/codeql.yml"
 
-# Indentation of every read line, fixed by the file's layout. A layout edit
-# is a deliberate edit to this pin.
+# Indentation of every read line, fixed by the file's layout.
 JOBS, JOB, NAME = 0, 2, 4
 STRATEGY, STEPS, MATRIX, INCLUDE = 4, 4, 6, 8
 STEP, STEP_KEY, WITH_KEY, ENTRY, ENTRY_KEY = 6, 8, 10, 10, 12
 
-# A value starting with any of these is not a plain scalar this pin reads:
-# `|`/`>` block scalars, `{`/`[` flow collections, `&` anchors, `*` aliases,
-# `!` tags, `'`/`"` quoting, `?` an explicit key. Each changes what the value
-# IS, and this pin reads only what it can see.
+# A value starting with any of these is not a plain scalar: block, flow, anchor, alias, tag, quote
+# or explicit key.
 INDICATORS = "|>{[&*!'\"?"
 
 
@@ -90,29 +28,19 @@ class Refused(Exception):
 
 
 def refuse(line, reason) -> NoReturn:
-    # Saying the raise is unconditional is what lets the guards that end in
-    # a refuse() call narrow the optional they just refused on: the type
-    # checker treats a plain call as able to return, and reads every
-    # `re.fullmatch` result past its own `not match:` guard as still
-    # optional.
+    # NoReturn lets the type checker narrow the optional a refuse() guard just refused on.
     raise Refused(f"{reason}: {line!r}")
 
 
 def normalise(value):
-    # Every `${{ … }}`, not only a wholly-expression value: the job name is
-    # `analyze (${{ matrix.language }})`, and normalising only a
-    # wholly-expression value left the embedded spelling unnormalised.
+    # Every `${{ … }}`, not only a wholly-expression value: the job name embeds one.
     return re.sub(r"\$\{\{.*?\}\}",
                   lambda m: "${{ " + m[0][3:-2].strip() + " }}", value)
 
 
 def structural(lines):
-    """The (index, indent, text) of every non-blank, non-comment line.
-
-    A tab leading a line counts as no indentation to `lstrip(" ")` arithmetic
-    while YAML forbids it outright, so a tab-led line is refused rather than
-    read at the wrong column.
-    """
+    # A tab-led line counts as no indentation to lstrip(" ") but YAML forbids it, so it is refused
+    # rather than read at the wrong column.
     kept = []
     for index, line in enumerate(lines):
         if line.strip() and not line.lstrip().startswith("#"):
@@ -124,30 +52,18 @@ def structural(lines):
 
 
 def no_block_scalar(lines):
-    """Refuse every block-scalar value in the file, at any key.
-
-    The pin reads only its own lines, so a block scalar is the one construct
-    that can host a copy of a pinned line as inert text: its body carries no
-    flow punctuation and spans every column below its key, so nothing about
-    a line proves where YAML ends and the scalar begins. No workflow in
-    this repository needs one -- the current file carries none -- so the
-    admitted subset is simply: no block scalar anywhere. A maintainer who
-    writes one updates this pin deliberately.
-    """
+    # The one construct that can host a copy of a pinned line as inert text; the current file has
+    # none, so none is admitted.
     for entry in lines:
         text = entry[2].strip()
         if text.startswith("- "):
             text = text[2:]
-        # A header comment is legal after a block-scalar indicator
-        # (`run: | # host: x` is real YAML), so everything from ` #` on is
-        # comment text or a quoted value's tail -- never the header -- and
-        # is truncated before the split. This is also what keeps a healthy
-        # line whose comment carries `: |` from refusing.
+        # A header comment is legal after the indicator (`run: | # host: x`), so everything from `
+        # #` on is dropped before the split; this also keeps a line whose comment carries `: |` from
+        # refusing.
         text = text.split(" #")[0].rstrip()
-        # The header is line-final, so the LAST colon separates it: a plain
-        # key may carry a colon that no space follows (`ru:n: |` is real
-        # YAML), and partitioning on the first would read the key for the
-        # value and let the scalar through.
+        # The header is line-final, so the LAST colon separates it: a plain key may hold a colon
+        # with no space after (`ru:n: |`).
         _, colon, value = text.rpartition(":")
         head = value.strip()[:1]
         if colon and head in ("|", ">"):
@@ -155,7 +71,6 @@ def no_block_scalar(lines):
 
 
 def plain(line, value, key):
-    """The value as a plain scalar, refusing every other spelling."""
     value = value.strip()
     if value[:1] in INDICATORS:
         refuse(line, f"`{key}` carries a value this pin does not model")
@@ -167,10 +82,7 @@ def plain(line, value, key):
 
 
 def exactly_one(lines, indent, pattern, what):
-    """The lines matching `pattern` at exactly `indent`; refuse unless there
-    is exactly one. Zero is a missing region -- the file is not in the pin's
-    shape. More than one is an ambiguity no reading survives: a duplicate key
-    at one indentation is not YAML this pin can choose between."""
+    # A duplicate key at one indentation is not YAML this pin can choose between.
     found = [entry for entry in lines
              if entry[1] == indent and re.fullmatch(pattern, entry[2].strip())]
     if len(found) != 1:
@@ -180,12 +92,8 @@ def exactly_one(lines, indent, pattern, what):
 
 
 def bare(lines, indent, key):
-    """The one line that is exactly `key` at exactly `indent`.
-
-    A value on an anchor line is a block this pin cannot walk: `strategy: |`
-    would make every line the pin reads below it inert scalar text. Refused,
-    never stepped over.
-    """
+    # A value on an anchor line (`strategy: |`) would make every line the pin reads below it inert
+    # scalar text: refused, never stepped over.
     found = [entry for entry in lines
              if entry[1] == indent
              and re.fullmatch(re.escape(key) + r".*", entry[2].strip())]
@@ -199,13 +107,7 @@ def bare(lines, indent, key):
 
 
 def entry_pairing(lines, include, steps):
-    """The matrix entries as dicts, read dash line by continuation line.
-
-    Every line between `include:` and `steps:` is an entry line or a
-    continuation, and nothing else -- the include block is closed. An entry
-    missing a key reddens in the caller; a key this pin does not know, or
-    one appearing twice in an entry, is refused.
-    """
+    # The include block is closed: every line is an entry or a continuation.
     entries = []
     current = None
     for index, indent, line in lines:
@@ -230,18 +132,9 @@ def entry_pairing(lines, include, steps):
 
 
 def guarded_step(lines, steps, action):
-    """The span of the one step whose `uses:` names github/codeql-action's
-    `action`, plus its bare `with:` line.
-
-    The step is located by its `        uses:` line -- the codeql steps are
-    named first (`- name:` on the dash line), so the uses line sits at
-    STEP_KEY, and only the checkout step carries `uses:` on its dash. The
-    step's own dash is the last `- ` at step indent BETWEEN the `steps:`
-    anchor and the uses line -- elsewhere in the file indent-6 dashes are
-    `paths-ignore:` and `cron:` entries, not steps -- and the span runs from
-    that dash to the next dash at step indent or the region dedenting below
-    it; only the span is read.
-    """
+    # The codeql steps start with `- name:`, so `uses:` sits at STEP_KEY; only the checkout step
+    # carries `uses:` on its dash. The step's dash is the last step-indent `- ` between `steps:` and
+    # the uses line: other indent-6 dashes are `paths-ignore:` and `cron:` entries.
     prefix = f"github/codeql-action/{action}@"
     uses = [entry for entry in lines
             if entry[1] == STEP_KEY
@@ -273,7 +166,6 @@ def guarded_step(lines, steps, action):
 
 
 def with_value(span, withs, key):
-    """The one `key:` line under the span's `with:`, as a plain scalar."""
     found = exactly_one(
         [entry for entry in span
          if withs[0] < entry[0] and entry[1] == WITH_KEY],
@@ -282,13 +174,9 @@ def with_value(span, withs, key):
 
 
 def covers_python(text):
-    """The pin: every matrix entry complete, python among the languages, and
-    the language consumed by the job name, init's `languages:` and analyze's
-    `category:`. `Refused` on any shape the pin does not model."""
     lines = structural(text.splitlines())
 
-    # The anchors are one chain, in order: a same-shape line anywhere else
-    # would bind the pin to a region it is not about.
+    # A same-shape line elsewhere would bind the pin to the wrong region.
     chain = [bare(lines, indent, key) for indent, key in
              ((JOBS, "jobs:"), (JOB, "analyze:"), (STRATEGY, "strategy:"),
               (MATRIX, "matrix:"), (INCLUDE, "include:"), (STEPS, "steps:"))]
@@ -296,9 +184,7 @@ def covers_python(text):
         refuse("<order>", "the anchor chain is out of order")
     _, job, _, _, include, steps = chain
 
-    # The value is consumed, not merely declared: the job is NAMED for the
-    # language it analyses, so two matrix entries land as two checks rather
-    # than two runs of one check name.
+    # The job is named for its language, so two entries land as two checks.
     name = exactly_one(lines, NAME, r"name: \S.*", "job `name:` line")
     if not (job[0] < name[0] < steps[0]):
         refuse(name[2], "the job `name:` must sit under the analyze job")
@@ -308,10 +194,7 @@ def covers_python(text):
         "matrix.language, so every matrix entry would answer to one check "
         "name and none of them would land as its own check")
 
-    # No block scalar anywhere: the one construct that can host a copy of a
-    # pinned line as inert text while the pin reads it as structure. Checked
-    # here, after the anchors the pin walks by, so a valued anchor keeps its
-    # own refusal naming the key.
+    # After the anchors, so a valued anchor keeps its own refusal naming the key.
     no_block_scalar(lines)
 
     entries = entry_pairing(lines, include, steps)

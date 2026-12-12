@@ -1,10 +1,8 @@
 name: release
 
 # A tag outlives a mistake, so this waits for the gates on the commit before
-# creating one. It runs after the tests workflow completes on a push, re-cuts
-# a commit on dispatch, and skips a VERSION that carries a `-dev` suffix — a
-# release is that suffix being dropped, which this never edits itself. See
-# CONTRIBUTING.md.
+# creating one. A `-dev` VERSION is skipped: a release is that suffix being
+# dropped, which this never edits itself. See CONTRIBUTING.md.
 
 on:
   workflow_run:  # zizmor: ignore[dangerous-triggers] the if admits only a push to main, the file runs from the default branch, and refs are API data
@@ -21,7 +19,7 @@ permissions:
   contents: read
 
 concurrency:
-  # A superseded run may be halfway through creating a tag.
+  # A superseded run may be midway through creating a tag.
   group: release
   cancel-in-progress: false
   queue: max
@@ -45,8 +43,8 @@ jobs:
       - name: Fetch the retry helper this workflow runs
         # From the SELECTOR's commit, never the released one: a pull request
         # must not alter what a privileged push run executes. A read whose
-        # stdout becomes a value bypasses this helper: it does not buffer a
-        # failed attempt's stdout, and `gh api` prints an error body there.
+        # stdout becomes a value bypasses this helper, which does not buffer a
+        # failed attempt's stdout, where `gh api` prints an error body.
         env:
           GH_TOKEN: ${{ github.token }}
           CLAIM_REPO: ${{ github.repository }}
@@ -128,7 +126,7 @@ jobs:
           CLAIM_TAG: ${{ steps.version.outputs.tag }}
           CLAIM_REPO: ${{ github.repository }}
         # A v* tag cannot be moved or deleted once created. Only a 404 proves
-        # the tag and the release absent, and neither probe retries for one.
+        # the tag and the release absent.
         run: |
           if tag_probe="$(timeout -k 5 60 gh api "repos/$CLAIM_REPO/git/ref/tags/$CLAIM_TAG" 2>&1)"; then
             echo "Tag $CLAIM_TAG already exists — VERSION was set to a" >&2
@@ -165,9 +163,9 @@ jobs:
           CLAIM_SELF_RUN_ID: ${{ github.run_id }}
           CLAIM_SELF_WORKFLOW_REF: ${{ github.workflow_ref }}
           CLAIM_SELECTOR_SHA: ${{ github.workflow_sha }}
-        # The selector's rule lives in scripts/ci/release_gate.py; the rules
-        # are read fresh so a rule added later needs no edit here. CLAIM_RELEASE_WAIT_SECONDS /
-        # CLAIM_RELEASE_WAIT_POLL_SECONDS override the 2700 s / 20 s defaults.
+        # Rules are read fresh so a rule added later needs no edit here.
+        # CLAIM_RELEASE_WAIT_SECONDS / CLAIM_RELEASE_WAIT_POLL_SECONDS
+        # override the 2700 s / 20 s defaults.
         run: |
           "$RUNNER_TEMP/retry.sh" timeout -k 5 60 gh api -H 'Accept: application/vnd.github.raw' "repos/$CLAIM_REPO/contents/scripts/ci/release_gate.py?ref=$CLAIM_SELECTOR_SHA" > "$RUNNER_TEMP/release_gate.py"
           "$RUNNER_TEMP/retry.sh" timeout -k 5 60 gh api --paginate -H "Cache-Control: no-cache" \
@@ -233,7 +231,6 @@ jobs:
           CLAIM_REPO: ${{ github.repository }}
           CLAIM_TAG: ${{ steps.version.outputs.tag }}
           CLAIM_SHA: ${{ inputs.sha || github.event.workflow_run.head_sha || github.sha }}
-        # Generated notes keep the body honest without a hand-kept changelog.
         # A create that failed may still have made the release, so the read
         # back after each attempt decides whether the retry is safe.
         run: |

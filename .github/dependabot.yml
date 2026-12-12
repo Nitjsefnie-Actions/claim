@@ -9,16 +9,14 @@ updates:
       timezone: Etc/UTC
     open-pull-requests-limit: 5
     # Dependabot writes its own commit messages, so the convention in
-    # CONTRIBUTING.md only holds for them if it is configured here. `include:
-    # scope` is what appends the `(deps)`, giving `ci(deps): bump ...`.
+    # CONTRIBUTING.md holds only if set here; `include: scope` adds `(deps)`.
     commit-message:
       prefix: ci
       include: scope
     # One pull request per update kind. github/codeql-action ships `init` and
-    # `analyze` as separate dependencies that must stay on one version, so a
-    # pull request bumping either alone can never go green. A group covers
-    # version updates only unless it names `applies-to`, and security updates
-    # are enabled, so they get a group of their own.
+    # `analyze` as separate dependencies that must stay on one version. A
+    # group covers version updates only unless it names `applies-to`, so
+    # security updates get their own.
     groups:
       github-actions:
         patterns:
@@ -38,12 +36,10 @@ updates:
     # The entry above watches this repository's actions, and the ecosystem it
     # belongs to never reads a requirements file: the zizmor pin in this
     # directory is hash-pinned, so without this entry it is frozen. A zizmor
-    # release carrying a fixed CVE cannot land until someone remembers to
-    # regenerate the hashes by hand. The `pip` ecosystem does rewrite the
-    # `--hash` lines with the version.
-    #
+    # release with a fixed CVE could not land. `pip` rewrites the `--hash`
+    # lines with the version.
     # `ci`, not the siblings' `build`: CONTRIBUTING defines `ci(deps)` as the
-    # form every dependency bump takes, workflow-resident pins included.
+    # form for workflow-resident pins.
     commit-message:
       prefix: ci
       include: scope
@@ -55,18 +51,14 @@ updates:
       time: "04:30"
       timezone: Etc/UTC
     open-pull-requests-limit: 5
-    # The root requirements-lint.txt and requirements-test.txt that the
-    # entry above does not reach; `build`, like the siblings.
+    # The root requirements files the entry above does not reach.
     commit-message:
       prefix: build
       include: scope
-    # A bump a pinned parent's bound refuses fails every job that installs
-    # requirements-lint.txt. astroid moves with pylint (astroid<=4.4),
-    # never alone, so it skips every version update; mccabe (<0.8) skips
-    # minor and major, isort (<10) major, as read from the pinned pylint's
-    # metadata.
-    # `update-types` binds version updates only: a security update still
-    # proposes its fix. After a pylint bump, re-derive this list.
+    # A bump the pinned pylint's bounds refuse fails every job installing
+    # requirements-lint.txt: astroid<=4.4 moves only with pylint, mccabe<0.8,
+    # isort<10. Re-derive after a pylint bump. `update-types` binds version
+    # updates only; a security update still proposes its fix.
     ignore:
       - dependency-name: astroid
         update-types: ["version-update:semver-patch", "version-update:semver-minor", "version-update:semver-major"]
