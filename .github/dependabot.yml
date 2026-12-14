@@ -56,12 +56,10 @@ updates:
       prefix: build
       include: scope
     # A bump the pinned pylint's bounds refuse fails every job installing
-    # requirements-lint.txt: astroid<=4.4 moves only with pylint, mccabe<0.8,
-    # isort<10. Re-derive after a pylint bump. `update-types` binds version
+    # requirements-lint.txt: mccabe<0.8, isort<10. Re-derive after a pylint
+    # bump. `update-types` binds version
     # updates only; a security update still proposes its fix.
     ignore:
-      - dependency-name: astroid
-        update-types: ["version-update:semver-patch", "version-update:semver-minor", "version-update:semver-major"]
       - dependency-name: isort
         update-types: ["version-update:semver-major"]
       - dependency-name: mccabe
