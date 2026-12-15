@@ -15,7 +15,8 @@
     },
     "ubuntu-latest-py3.15": {
       "tests/test_run.py": [
-        347.58
+        347.58,
+        435.0
       ]
     }
   }
