@@ -2297,10 +2297,12 @@ dns_error_retried() { retry_snapshot $'error connecting to nohost.invalid\ncheck
 refused_connection_retried() { retry_snapshot 'Get "https://api.github.com/repos/owner/project/issues/7": proxyconnect tcp: dial tcp 127.0.0.1:9: connect: connection refused'; }
 connect_timeout_retried() { retry_snapshot 'Get "https://10.255.255.1/api/v3/repos/a/b": dial tcp 10.255.255.1:443: i/o timeout'; }
 connection_reset_retried() { retry_snapshot 'Post "https://api.github.com/repos/owner/project/issues/7": read: connection reset by peer'; }
+# $1 is gh's stderr; $2 is the answer's body, if any.
 final_snapshot_failure() {
   body=/claim
   expected_error=$1
   expect_gh_failure 1 "$expected_error" api repos/owner/project/issues/7
+  printf '%s' "${2-}" > "$GH_CASE/response.1"
   run_claim 1
 }
 
@@ -2332,8 +2334,8 @@ said = claim._gh_call(["sh", "-c", "printenv GH_DEBUG >&2; printenv DEBUG >&2"])
 assert said == "api\n1\n", said'
 }
 
-# gh 2.98.0's stderr under GH_DEBUG=api, shortened: its log, with $1 for the bodies, then its message $2.
-debug_log() { printf '* Request to https://api.github.com/user\n\n%s\n* Request took 1.5ms\n%s' "$1" "$2"; }
+# gh 2.98.0's stderr under GH_DEBUG=api, shortened: its log, with $1 for the answer's body, then its message $2.
+debug_log() { printf '* Request to https://api.github.com/user\n< Content-Type: text/html\n\n%s\n* Request took 1.5ms\n%s' "$1" "$2"; }
 
 debug_cut_off_html_404_retried() { retry_snapshot "$(debug_log '* cannot read body: unexpected EOF' 'gh: HTTP 404')" 404; }
 debug_unreadable_403_retried() { retry_snapshot "$(debug_log 'gh: HTTP 403' "invalid character 'g' looking for beginning of value")" 403; }
@@ -2351,6 +2353,8 @@ debug_cut_off_200_exhausts() {
 }
 
 debug_logged_cut_off_line_is_final() { final_snapshot_failure "$(debug_log $'* cannot read body: x\n</html>' 'gh: Not Found (HTTP 404)')"; }
+debug_logged_cut_off_ending_is_final() { final_snapshot_failure "$(debug_log $'<html>\n* cannot read body: x' 'gh: Not Found (HTTP 404)')"; }
+debug_logged_cut_off_body_is_final() { final_snapshot_failure "$(debug_log '* cannot read body: x' 'gh: Not Found (HTTP 404)')" '* cannot read body: x'; }
 
 # The reply quotes the commenter, so gh's log of the request holds the text of a deletion.
 debug_logged_deletion_text_is_no_deletion() {
@@ -3336,6 +3340,7 @@ cases=(
   status_500_unmarked_retried corrupt_chunk_retried events_read_page_by_page
   debug_variables_reach_gh debug_cut_off_html_404_retried debug_unreadable_403_retried
   debug_cut_off_200_exhausts debug_logged_cut_off_line_is_final
+  debug_logged_cut_off_ending_is_final debug_logged_cut_off_body_is_final
   debug_logged_deletion_text_is_no_deletion debug_logged_refusal_text_is_no_refusal
   dns_error_retried refused_connection_retried connect_timeout_retried connection_reset_retried
   connection_message_with_status_is_final status_405_is_final status_451_is_final four_digit_status_is_final

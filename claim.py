@@ -39,11 +39,12 @@ class IssueDeletedError(Exception):
     """The issue no longer exists, so there is nothing left to act on."""
 
 
-def read_stderr(stderr_text):
-    # GH_DEBUG or DEBUG puts gh's log before its own message, and gh 2.98.0 ends that log with this
-    # line. At `api` the log holds bodies, and gh can exit 0 on a cut-off one, named only there.
-    log, _, message = stderr_text.rpartition("\n* Request took ")
-    return log.rpartition("\n")[2].startswith("* cannot read body: "), message
+def read_stderr(probe):
+    # GH_DEBUG or DEBUG puts gh's log before its own message. At `api`, gh 2.98.0 logs this line for
+    # a cut-off body, right after the headers, and can exit 0. A body it printed can hold it too.
+    log, _, message = probe.stderr.rpartition("\n* Request took ")
+    cut_off = re.search(r"\n< .*\n\n\* cannot read body: .*\Z", log)
+    return bool(cut_off) and not log.endswith("\n" + probe.stdout), message
 
 
 def transient_failure(head, message):
@@ -60,8 +61,7 @@ def transient_failure(head, message):
 
 
 def _gh_call(argv, stdin=None):
-    # `head` is the status line and headers, if any; probe.stdout keeps the body.
-    # OSError (no gh to execute) propagates.
+    # `head` is the status line and headers, probe.stdout the body. OSError (no gh) propagates.
     attempts = 0
     while True:
         attempts += 1
@@ -69,7 +69,7 @@ def _gh_call(argv, stdin=None):
             probe = subprocess.run([*argv, "--include"], check=False, capture_output=True,
                                    text=True, input=stdin, timeout=GH_TIMEOUT)
             head, _, probe.stdout = probe.stdout.partition("\n\n")
-            cut_off, message = read_stderr(probe.stderr)
+            cut_off, message = read_stderr(probe)
             probe.returncode = probe.returncode or int(cut_off)
             final = probe.returncode == 0 or not (cut_off or transient_failure(head, message))
         except subprocess.TimeoutExpired:
@@ -90,7 +90,7 @@ def gh_answer(*args, stdin=None):
     if probe.returncode != 0:
         # Whole stderr, not the first line: it was captured, so the run log has it only from here.
         sys.stderr.write(probe.stderr)
-        if "This issue was deleted (HTTP 410)" in read_stderr(probe.stderr)[1]:
+        if "This issue was deleted (HTTP 410)" in read_stderr(probe)[1]:
             # A bare 410 does not establish deletion; GitHub's message does.
             raise IssueDeletedError
         if attempts > 1:
@@ -111,7 +111,7 @@ def own_identity():
     # body included.
     probe, _, attempts = _gh_call(["gh", "api", "user"])
     if probe.returncode != 0:
-        if INSTALLATION_REFUSAL in read_stderr(probe.stderr)[1]:
+        if INSTALLATION_REFUSAL in read_stderr(probe)[1]:
             return None
         # Whole stderr: the second line of gh's advice to an unauthenticated caller names the fix.
         # With one attempt the message stays byte-for-byte what the identity table pins.
