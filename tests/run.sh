@@ -1892,6 +1892,20 @@ identity_answer_403_proceeds() {
   return "$result"
 }
 
+# gh exits $1 on the identity lookup with $2 on stderr, and the run ends there, after that one call,
+# reporting $2, or else $3.
+identity_lookup_fails() {
+  local result=0
+  body=/claim
+  printf '%s\n' "$1" > "$GH_CASE/identity.response.status"
+  [[ -z $2 ]] || printf '%s\n' "$2" > "$GH_CASE/identity.response.stderr"
+  expected_error="cannot establish which account this token posts as: the /user lookup failed for a reason other than the documented installation-token refusal, and reported: ${3-$2}"
+  run_claim 1 || result=1
+  printf '%s\n' '["api","user"]' > "$GH_CASE/expected.calls"
+  if ! diff -u "$GH_CASE/expected.calls" "$GH_CASE/calls.jsonl"; then result=1; fi
+  return "$result"
+}
+
 # Issue 75: a probe whose reason is not the documented refusal ends the run.
 # Five shapes, one refusal, and each is a case that only it decides — a 403
 # carrying a different message, a 403 carrying the documented words on the
@@ -1904,16 +1918,8 @@ identity_answer_403_proceeds() {
 # issue read, no comment, no assignment — the whole point is that nothing at
 # all happens.
 identity_answer_rate_limited_fails() {
-  body=/claim
   printf '%s\n' '{"message":"API rate limit exceeded"}' > "$GH_CASE/identity.response"
-  printf 'gh: API rate limit exceeded for user ID 42. (HTTP 403)\n' > "$GH_CASE/identity.response.stderr"
-  printf '1\n' > "$GH_CASE/identity.response.status"
-  expected_error='cannot establish which account this token posts as: the /user lookup failed for a reason other than the documented installation-token refusal, and reported: gh: API rate limit exceeded for user ID 42. (HTTP 403)'
-  local result=0
-  run_claim 1 || result=1
-  printf '%s\n' '["api","user"]' > "$GH_CASE/expected.calls"
-  if ! diff -u "$GH_CASE/expected.calls" "$GH_CASE/calls.jsonl"; then result=1; fi
-  return "$result"
+  identity_lookup_fails 1 'gh: API rate limit exceeded for user ID 42. (HTTP 403)'
 }
 
 # A 403 is not the documented refusal because of its status code; it is that
@@ -1922,16 +1928,8 @@ identity_answer_rate_limited_fails() {
 # matcher reading the body answers identically to the case above it, and only
 # the stderr decides. A bare 403 is news about the run.
 identity_answer_other_403_fails() {
-  body=/claim
   printf '%s\n' '{"message":"Resource not accessible by integration"}' > "$GH_CASE/identity.response"
-  printf 'gh: Forbidden (HTTP 403)\n' > "$GH_CASE/identity.response.stderr"
-  printf '1\n' > "$GH_CASE/identity.response.status"
-  expected_error='cannot establish which account this token posts as: the /user lookup failed for a reason other than the documented installation-token refusal, and reported: gh: Forbidden (HTTP 403)'
-  local result=0
-  run_claim 1 || result=1
-  printf '%s\n' '["api","user"]' > "$GH_CASE/expected.calls"
-  if ! diff -u "$GH_CASE/expected.calls" "$GH_CASE/calls.jsonl"; then result=1; fi
-  return "$result"
+  identity_lookup_fails 1 'gh: Forbidden (HTTP 403)'
 }
 
 # GitHub words several refusals alike up to the reason, so a phrase match
@@ -1939,44 +1937,18 @@ identity_answer_other_403_fails() {
 # with the same three words and refuses for a different reason, and it is the
 # phrase's whole length, not its opening, that earns the carve-out.
 identity_answer_unrelated_refusal_fails() {
-  body=/claim
   printf '%s\n' '{"message":"Resource not accessible by private repository"}' > "$GH_CASE/identity.response"
-  printf 'gh: Resource not accessible by private repository (HTTP 403)\n' > "$GH_CASE/identity.response.stderr"
-  printf '1\n' > "$GH_CASE/identity.response.status"
-  expected_error='cannot establish which account this token posts as: the /user lookup failed for a reason other than the documented installation-token refusal, and reported: gh: Resource not accessible by private repository (HTTP 403)'
-  local result=0
-  run_claim 1 || result=1
-  printf '%s\n' '["api","user"]' > "$GH_CASE/expected.calls"
-  if ! diff -u "$GH_CASE/expected.calls" "$GH_CASE/calls.jsonl"; then result=1; fi
-  return "$result"
+  identity_lookup_fails 1 'gh: Resource not accessible by private repository (HTTP 403)'
 }
 
 # gh can fail the probe without writing a word — killed mid-call, or unable
 # to reach the API at all. There is no message to quote then, so the refusal
 # reports the status it did get; the run still stops before any write.
-#
-# The answer is stated rather than staged: GH_IDENTITY points at a path with
-# nothing behind it and this case writes no body at all, so the status alone is
-# the whole answer and the stub reads it from the case directory (#88). A stub
-# that still looked for it beside whichever body path won would answer exit 91
-# and the run would report the stub's invocation instead of gh's status.
-#
-# It is also the only row here whose probe wrote nothing on stderr and reached
-# the refusal anyway: every other identity row states a message the refusal can
-# quote, and identity_answer_missing_fails never gets a modelled answer at all.
-# The status is 2 rather than 1 on purpose: what the row holds is that the
-# refusal carries the status gh exited with, and a hardcoded 1 in the refusal
-# would satisfy every other fixture in this table.
+# GH_IDENTITY points at nothing, so the status alone is the whole answer. It is
+# 2 because a hardcoded 1 in the refusal would satisfy every other row.
 identity_answer_silent_failure_fails() {
-  body=/claim
   GH_IDENTITY=$GH_CASE/response.absent
-  printf '2\n' > "$GH_CASE/identity.response.status"
-  expected_error='cannot establish which account this token posts as: the /user lookup failed for a reason other than the documented installation-token refusal, and reported: nothing, exit status 2'
-  local result=0
-  run_claim 1 || result=1
-  printf '%s\n' '["api","user"]' > "$GH_CASE/expected.calls"
-  if ! diff -u "$GH_CASE/expected.calls" "$GH_CASE/calls.jsonl"; then result=1; fi
-  return "$result"
+  identity_lookup_fails 2 '' 'nothing, exit status 2'
 }
 
 # gh's own advice rather than an error message, and the status it really
@@ -1986,24 +1958,10 @@ identity_answer_silent_failure_fails() {
 # instructions in, so both halves matter: quoting only the first line reads
 # like a different failure, and reporting status 1 would be a number gh never
 # returned.
-#
-# Stated rather than staged, like the silent row above: GH_IDENTITY points at
-# nothing and no body file is written, so the stderr and the status are stated
-# in the case directory (#88). It is the only row in this table whose stderr
-# runs to more than one line, and so the only one that holds all of gh's words
-# rather than the first of them.
 identity_answer_unauthenticated_fails() {
-  body=/claim
   GH_IDENTITY=$GH_CASE/response.absent
-  printf '%s\n' 'To get started with GitHub CLI, please run:  gh auth login' 'Alternatively, populate the GH_TOKEN environment variable with a GitHub API authentication token.' > "$GH_CASE/identity.response.stderr"
-  printf '4\n' > "$GH_CASE/identity.response.status"
-  expected_error='cannot establish which account this token posts as: the /user lookup failed for a reason other than the documented installation-token refusal, and reported: To get started with GitHub CLI, please run:  gh auth login
+  identity_lookup_fails 4 'To get started with GitHub CLI, please run:  gh auth login
 Alternatively, populate the GH_TOKEN environment variable with a GitHub API authentication token.'
-  local result=0
-  run_claim 1 || result=1
-  printf '%s\n' '["api","user"]' > "$GH_CASE/expected.calls"
-  if ! diff -u "$GH_CASE/expected.calls" "$GH_CASE/calls.jsonl"; then result=1; fi
-  return "$result"
 }
 
 # The other half of what an identity answer is: a body supplied by GH_IDENTITY
@@ -2019,17 +1977,9 @@ Alternatively, populate the GH_TOKEN environment variable with a GitHub API auth
 # the stderr it was given and never the status, so 2 or 9 would pass here
 # identically and the number is not a value this row pins.
 identity_answer_body_fallback_status_from_case_fails() {
-  body=/claim
   printf '%s\n' '{"login":"gh-app-installation","type":"User"}' > "$GH_CASE/answer.body"
   GH_IDENTITY=$GH_CASE/answer.body
-  printf '7\n' > "$GH_CASE/identity.response.status"
-  printf '%s\n' 'gh: could not resolve the API host' > "$GH_CASE/identity.response.stderr"
-  expected_error='cannot establish which account this token posts as: the /user lookup failed for a reason other than the documented installation-token refusal, and reported: gh: could not resolve the API host'
-  local result=0
-  run_claim 1 || result=1
-  printf '%s\n' '["api","user"]' > "$GH_CASE/expected.calls"
-  if ! diff -u "$GH_CASE/expected.calls" "$GH_CASE/calls.jsonl"; then result=1; fi
-  return "$result"
+  identity_lookup_fails 7 'gh: could not resolve the API host'
 }
 
 # The refusal is matched in gh's stderr and nowhere else, because the 403
