@@ -2328,7 +2328,7 @@ corrupt_chunk_retried() { retry_snapshot 'malformed chunked encoding' 200; }
 debug_variables_reach_gh() {
   GH_DEBUG=api DEBUG=1 PYTHONPATH=$ROOT python3 -B -c '
 import claim
-said = claim._gh_call(["sh", "-c", "printenv GH_DEBUG DEBUG >&2"])[0].stderr
+said = claim._gh_call(["sh", "-c", "printenv GH_DEBUG >&2; printenv DEBUG >&2"])[0].stderr
 assert said == "api\n1\n", said'
 }
 
