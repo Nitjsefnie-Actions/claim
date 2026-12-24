@@ -3328,13 +3328,7 @@ cases=(
   deleted_issue_unclaim
   # Issue 198: deletion also ends a release command successfully without writes.
   deleted_issue_release
-  # Issue 159: a transient GitHub failure is retried a bounded number of
-  # times before the run fails. One case per branch: the identity lookup and
-  # the issue read each get a retried-then-succeeds row and an exhausted
-  # row, the unmarked transport shape and a 429 are pinned retryable, a
-  # warning beside a healthy answer still reaches the log now that stderr
-  # is captured in order to be classified, and both prefixed and bare
-  # transport errors are retried.
+  # Issue 159: which failures are retried, a bounded number of times, and which are final.
   identity_503_retried_then_succeeds identity_503_exhausts_attempts
   snapshot_503_retried snapshot_503_exhausts
   transport_error_retried rate_limit_429_retried
