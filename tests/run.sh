@@ -2334,7 +2334,7 @@ said = claim._gh_call(["sh", "-c", "printenv GH_DEBUG >&2; printenv DEBUG >&2"])
 assert said == "api\n1\n", said'
 }
 
-# gh 2.98.0's stderr under GH_DEBUG=api, shortened: its log, with $1 for the answer's body, then its message $2.
+# gh 2.98.0's stderr under GH_DEBUG=api, shortened: its log, with $1 for a body, then its message $2.
 debug_log() { printf '* Request to https://api.github.com/user\n< Content-Type: text/html\n\n%s\n* Request took 1.5ms\n%s' "$1" "$2"; }
 
 debug_cut_off_html_404_retried() { retry_snapshot "$(debug_log '* cannot read body: unexpected EOF' 'gh: HTTP 404')" 404; }
@@ -2353,6 +2353,7 @@ debug_cut_off_200_exhausts() {
 }
 
 debug_logged_cut_off_line_is_final() { final_snapshot_failure "$(debug_log $'* cannot read body: x\n</html>' 'gh: Not Found (HTTP 404)')"; }
+# No body on stdout, as with --silent: only the line's place in the log tells it from gh's own.
 debug_logged_cut_off_ending_is_final() { final_snapshot_failure "$(debug_log $'<html>\n* cannot read body: x' 'gh: Not Found (HTTP 404)')"; }
 debug_logged_cut_off_body_is_final() { final_snapshot_failure "$(debug_log '* cannot read body: x' 'gh: Not Found (HTTP 404)')" '* cannot read body: x'; }
 

@@ -61,7 +61,7 @@ def transient_failure(head, message):
 
 
 def _gh_call(argv, stdin=None):
-    # `head` is the status line and headers, probe.stdout the body. OSError (no gh) propagates.
+    # `head` is any status line and headers, probe.stdout the body. OSError (no gh) propagates.
     attempts = 0
     while True:
         attempts += 1
