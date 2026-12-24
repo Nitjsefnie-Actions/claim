@@ -34,55 +34,53 @@ GH_ATTEMPTS = 3
 GH_RETRY_WAIT = 2
 GH_TIMEOUT = 30
 
-# How gh 2.98.0's stderr starts, measured, for failures with no `(HTTP NNN)`: an error body with no
-# message, one that is not the JSON it claims (gh names no status, so a 4xx sent that way is retried
-# too), and a body cut off mid-read.
-GH_UNMARKED = re.compile(
-    r"gh: HTTP (5\d\d|429)\n|unexpected end of JSON input|invalid character |json: cannot unmarshal"
-    r"|unexpected EOF|read tcp |stream error: |http2: |connection error: |local error: tls: ")
+# gh's debug output is kept off: with GH_DEBUG=api, gh 2.98.0 exits 0 on a body cut off mid-read.
+GH_ENV = {name: value for name, value in os.environ.items() if name not in ("GH_DEBUG", "DEBUG")}
 
 
 class IssueDeletedError(Exception):
     """The issue no longer exists, so there is nothing left to act on."""
 
 
-def transient_failure(stderr_text):
-    # An `(HTTP NNN)` marker makes 5xx and 429 transient. Without one, only GH_UNMARKED, Go's
-    # url.Error rendering (`METHOD "url": cause`) or gh's shorter DNS diagnostic count; these need
-    # no `gh: ` prefix. Everything else is decisive: a marked 4xx, gh's exit-4 advice, any other
-    # unmarked shape (the stub's exit-42 `gh: transport unavailable`).
-    status = re.search(r"\(HTTP (\d{3})\)", stderr_text)
+def transient_failure(head, stderr_text):
+    status = re.match(r"HTTP/\S+ (\d{3})", head)
     if status:
-        return status[1] == "429" or status[1].startswith("5")
-    return (GH_UNMARKED.match(stderr_text) or re.search(
-        r'^(?:gh: )?(?:[A-Za-z]+ "https?://[^"\n]+": |error connecting to \S+)',
-        stderr_text, re.MULTILINE)) is not None
+        # gh 2.98.0 writes a `gh: ` line for every error answer it can read. Without one the body
+        # was cut off, corrupted, or not the JSON it claims (so a 4xx sent that way is retried too).
+        return status[1] == "429" or status[1][0] == "5" or not re.search("(?m)^gh: ", stderr_text)
+    # No answer: only Go's url.Error rendering (`METHOD "url": cause`) or gh's shorter DNS
+    # diagnostic count, with or without a `gh: ` prefix. Everything else is decisive: gh's exit-4
+    # advice, any other shape (the stub's exit-42 `gh: transport unavailable`).
+    return re.search(r'(?m)^(?:gh: )?(?:[A-Za-z]+ "https?://[^"\n]+": |error connecting to \S+)',
+                     stderr_text) is not None
 
 
 def _gh_call(argv, stdin=None):
+    # `head` is the answer's status line and headers, "" without one; probe.stdout keeps the body.
     # OSError (no gh to execute) propagates: that is not a GitHub hiccup.
     attempts = 0
     while True:
         attempts += 1
         try:
-            probe = subprocess.run(argv, check=False, capture_output=True, text=True,
-                                   input=stdin, timeout=GH_TIMEOUT)
-            final = probe.returncode == 0 or not transient_failure(probe.stderr)
+            probe = subprocess.run([*argv, "--include"], check=False, capture_output=True,
+                                   text=True, input=stdin, timeout=GH_TIMEOUT, env=GH_ENV)
+            head, _, probe.stdout = probe.stdout.partition("\n\n")
+            final = probe.returncode == 0 or not transient_failure(head, probe.stderr)
         except subprocess.TimeoutExpired:
             # 124 is the exit status timeout(1) gives a command it ended.
             probe = subprocess.CompletedProcess(
                 argv, 124, "", f"gh did not finish within {GH_TIMEOUT} seconds\n")
-            final = False
+            head, final = "", False
         if final or attempts >= GH_ATTEMPTS:
-            return probe, attempts
+            return probe, head, attempts
         time.sleep(GH_RETRY_WAIT * 2 ** (attempts - 1))
 
 
-def gh(*args, stdin=None):
+def gh_answer(*args, stdin=None):
     # A POST retried after a lost answer can apply twice: GitHub may have acted on a request whose
     # reply was cut off, and no retry can tell that from one that never happened.
     argv = ["gh", "api", *args]
-    probe, attempts = _gh_call(argv, stdin=stdin)
+    probe, head, attempts = _gh_call(argv, stdin=stdin)
     if probe.returncode != 0:
         # Whole stderr, not the first line: it was captured, so this is the only way the run log
         # gets the reason.
@@ -91,19 +89,22 @@ def gh(*args, stdin=None):
             # A bare 410 does not establish deletion; GitHub's message does.
             raise IssueDeletedError
         if attempts > 1:
-            sys.stderr.write(
-                f"{' '.join(argv)} failed after {attempts} attempts\n")
+            sys.stderr.write(f"{' '.join(argv)} failed after {attempts} attempts\n")
         raise subprocess.CalledProcessError(probe.returncode, argv)
     # Captured to be classified; a warning on a healthy call still reaches the log.
     sys.stderr.write(probe.stderr)
-    return probe.stdout
+    return head, probe.stdout
+
+
+def gh(*args, stdin=None):
+    return gh_answer(*args, stdin=stdin)[1]
 
 
 def own_identity():
     # None only for the nonzero exit whose stderr carries INSTALLATION_REFUSAL, because the caller
     # skips the self-account guard on None. Every other failure raises, a 200 with an unreadable
     # body included.
-    probe, attempts = _gh_call(["gh", "api", "user"])
+    probe, _, attempts = _gh_call(["gh", "api", "user"])
     if probe.returncode != 0:
         if INSTALLATION_REFUSAL in probe.stderr:
             return None
@@ -267,6 +268,16 @@ def release_reply(expired, actor):
             + ".")
 
 
+def event_pages(endpoint):
+    # One call per page: GH_TIMEOUT bounds a page, never the whole read, and a retry repeats one.
+    page = f"{endpoint}/events?per_page=100"
+    while page:
+        head, body = gh_answer(page)
+        yield json.loads(body)
+        following = re.search('(?m)^Link: .*?<([^>]+)>; rel="next"', head)
+        page = following and following[1]
+
+
 def assignment_timeline(pages, relevant):
     # A field this function cannot read leaves a login out of the map rather than raise, so the
     # caller bails with an explanation instead of the whole issue going dark.
@@ -276,8 +287,6 @@ def assignment_timeline(pages, relevant):
     # Keys use the issue payload's spelling, so the caller's lookups and its `assignees[]=` DELETE
     # name the spelling GitHub returned.
     spellings = {login.casefold(): login for login in relevant}
-    if not isinstance(pages, list):
-        raise ValueError("issue events must be an array of pages")
     events = []
     for page in pages:
         if not isinstance(page, list):
@@ -491,13 +500,9 @@ def main():
                 # nothing, gets the plain refusal with no timeline call.
                 role = actor_role(repo, actor)
                 if role in ("write", "maintain", "admin"):
-                    current = assignment_timeline(json.loads(
-                        gh("--paginate", "--slurp",
-                           f"{endpoint}/events?per_page=100")),
-                        assignees)
+                    current = assignment_timeline(event_pages(endpoint), assignees)
                     if assignments_are_ours(current, assignees, identity):
-                        expired, unreadable = expired_of(
-                            current, assignees, expire_days)
+                        expired, unreadable = expired_of(current, assignees, expire_days)
                         if unreadable:
                             print("no readable age for: "
                                   + ", ".join(unreadable))
@@ -528,12 +533,9 @@ def main():
         # or search call, cap third so a takeover obeys the limits a fresh claim would.
         expired = []
         if expire_days is not None:
-            current = assignment_timeline(json.loads(
-                gh("--paginate", "--slurp", f"{endpoint}/events?per_page=100")),
-                assignees)
+            current = assignment_timeline(event_pages(endpoint), assignees)
             if assignments_are_ours(current, assignees, identity):
-                expired, unreadable = expired_of(current, assignees,
-                                                 expire_days)
+                expired, unreadable = expired_of(current, assignees, expire_days)
                 if unreadable:
                     print("no readable age for: " + ", ".join(unreadable))
         if not expired:
@@ -603,9 +605,7 @@ def main():
     # this action cannot claim is among them and it does nothing. The earliest assignment is never
     # removed by any run; every later one is removed by a run that read it beside an earlier claim,
     # by its own run, or by whichever run reaches a re-read while the contest is live.
-    current = assignment_timeline(json.loads(
-        gh("--paginate", "--slurp", f"{endpoint}/events?per_page=100")),
-        confirmed)
+    current = assignment_timeline(event_pages(endpoint), confirmed)
     # One shared identity is not attribution: it must be THIS token's own write (the user identity
     # in either case, or for an installation token only the default token's account). A maintainer
     # who hand-assigned every holder inside the window shares an identity that is neither, and

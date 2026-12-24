@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+[[ -z ${GH_DEBUG-}${DEBUG-} ]] || { echo "gh's debug output is on" >&2; exit 93; }
+
 # The comment body arrives on stdin rather than on the command line, because a
 # maximum-size comment does not fit in an argument list. The recorded call is
 # the argv with the body read off stdin spliced in after the `-` that
@@ -36,6 +38,7 @@ body=
 body_index=0
 previous=
 for arg in "$@"; do
+  [[ $arg != --include ]] || continue  # on every call, so no case states it
   if [[ $previous == --input && $arg == - ]]; then
     # One capture, not two: `payload` held a second copy of a body that can be
     # 262,144 bytes, and a bash that copies per character makes that the most
@@ -81,6 +84,25 @@ else
   record_call "${recorded[@]}"
 fi
 
+# Answers from $1 and its companions, with the body from $2, the way
+# `gh api --include` does: the status line and headers come before the body.
+# They are read from $1.head, or else stated here: a 200 for a success, the
+# status a failure's `(HTTP NNN)` names, and none at all for any other failure,
+# which is a request that got no answer.
+answer() {
+  if [[ -f $1.head ]]; then
+    printf '%s\n\n' "$(cat "$1.head")"
+  elif [[ ! -f $1.status ]]; then
+    printf 'HTTP/2.0 200 OK\n\n'
+  elif [[ $(cat "$1.stderr" 2> /dev/null) =~ \(HTTP\ ([0-9]{3})\) ]]; then
+    printf 'HTTP/2.0 %s \n\n' "${BASH_REMATCH[1]}"
+  fi
+  [[ ! -f $2 ]] || cat "$2"
+  [[ ! -f $1.stderr ]] || cat "$1.stderr" >&2
+  [[ ! -f $1.status ]] || exit "$(cat "$1.status")"
+  exit 0
+}
+
 # `gh api user` asks who the configured token posts as, and claim.py calls it
 # in every run that gets past the User check. Numbering its answer into the
 # response sequence would renumber every later call of every existing case, so
@@ -120,49 +142,23 @@ fi
 # answers the case wrote — and an answer with neither body nor companion —
 # fails loudly with exit 91, exactly like the ordinary sequence: the stub
 # invents no answer.
-if [[ $# -eq 2 && $1 == api && $2 == user ]]; then
+if [[ ${recorded[*]} == "api user" ]]; then
   if [[ -f $GH_CASE/identity.response.1 ]]; then
     identity_ordinal=$(cat "$GH_CASE/identity-sequence")
     identity_ordinal=$(( identity_ordinal + 1 ))
     printf '%s\n' "$identity_ordinal" > "$GH_CASE/identity-sequence"
-    answer=$GH_CASE/identity.response.$identity_ordinal
-    answer_status=$answer.status
-    answer_stderr=$answer.stderr
-    if [[ ! -f $answer && ! -f $answer_status && ! -f $answer_stderr ]]; then
-      printf 'unexpected gh invocation: %s\n' "$(cat "$GH_CASE/calls.jsonl")" >&2
-      exit 91
-    fi
-    if [[ -f $answer ]]; then
-      cat "$answer"
-    fi
-    if [[ -f $answer_stderr ]]; then
-      cat "$answer_stderr" >&2
-    fi
-    if [[ -f $answer_status ]]; then
-      exit "$(cat "$answer_status")"
-    fi
-    exit 0
+    identity=$GH_CASE/identity.response.$identity_ordinal
+    identity_body=$identity
+  else
+    identity=$GH_CASE/identity.response
+    identity_body=$identity
+    [[ -f $identity_body ]] || identity_body=$GH_IDENTITY
   fi
-  answer=$GH_CASE/identity.response
-  answer_status=$answer.status
-  answer_stderr=$answer.stderr
-  if [[ ! -f $answer ]]; then
-    answer=$GH_IDENTITY
-  fi
-  if [[ ! -f $answer && ! -f $answer_status && ! -f $answer_stderr ]]; then
+  if [[ ! -f $identity_body && ! -f $identity.status && ! -f $identity.stderr ]]; then
     printf 'unexpected gh invocation: %s\n' "$(cat "$GH_CASE/calls.jsonl")" >&2
     exit 91
   fi
-  if [[ -f $answer ]]; then
-    cat "$answer"
-  fi
-  if [[ -f $answer_stderr ]]; then
-    cat "$answer_stderr" >&2
-  fi
-  if [[ -f $answer_status ]]; then
-    exit "$(cat "$answer_status")"
-  fi
-  exit 0
+  answer "$identity" "$identity_body"
 fi
 
 # Ordinals count the ordinary calls only, so the identity record above —
@@ -178,10 +174,4 @@ if [[ ! -f $response ]]; then
   exit 91
 fi
 [[ ! -f $response.hang ]] || exec sleep 60  # a connection nobody answers
-cat "$response"
-if [[ -f $response.stderr ]]; then
-  cat "$response.stderr" >&2
-fi
-if [[ -f $response.status ]]; then
-  exit "$(cat "$response.status")"
-fi
+answer "$response" "$response"

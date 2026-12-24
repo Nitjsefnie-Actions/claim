@@ -242,10 +242,10 @@ does anything else, and the lookup has outcomes of its own:
   the run before anything is posted or assigned, because an action that
   cannot say which account its own `token` writes as must not go on to answer
   a comment from that account. The exceptions are the transient failures — a
-  `5xx`, a `429`, or a connection that never completed, was cut off
-  mid-answer or gave no full answer within 30 seconds — each of which is
-  retried a bounded number of times (three attempts, with a growing pause)
-  before the run fails this same way. The run log says so and carries
+  `5xx`, a `429`, or a connection that never completed, was cut off or
+  corrupted mid-answer or gave no full answer within 30 seconds — each of
+  which is retried a bounded number of times (three attempts, with a growing
+  pause) before the run fails this same way. The run log says so and carries
   what `gh` reported.
 
 ### Per-role claim caps
@@ -299,7 +299,7 @@ never by a sweep, a schedule or a second workflow mode. A `/claim` that
 lands on an unassigned issue never touches the timeline at all.
 
 The age of a claim is the `created_at` of its holder's **current**
-`assigned` event — the same `--paginate` replay of the issue's events the
+`assigned` event — the same page-by-page replay of the issue's events the
 tie-break reads — and a claim expires when it has been held **strictly**
 longer than `expire` days: held exactly 7.0 days with `expire: 7` is not
 expired yet. An event whose `created_at` is missing or unreadable leaves
