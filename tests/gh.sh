@@ -2,6 +2,7 @@
 set -euo pipefail
 
 [[ -z ${GH_DEBUG-}${DEBUG-} ]] || { echo "gh's debug output is on" >&2; exit 93; }
+[[ " $* " == *" --include "* ]] || { echo "gh was not asked for the status" >&2; exit 94; }
 
 # The comment body arrives on stdin rather than on the command line, because a
 # maximum-size comment does not fit in an argument list. The recorded call is
