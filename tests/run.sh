@@ -670,11 +670,17 @@ release_refused() {
   run_claim 0
 }
 
+# octo-claimant's run finds the issue free, assigns itself and reads back $1 and $2.
+both_claimed() {
+  local held='{"state":"open","assignees":[{"login":"'$1'"},{"login":"'$2'"}]}'
+  expect_gh '{"state":"open","assignees":[]}' api repos/owner/project/issues/7
+  expect_gh "$held" api -X POST repos/owner/project/issues/7/assignees -f 'assignees[]=octo-claimant'
+  expect_gh "$held" api repos/owner/project/issues/7
+}
+
 settle_refused() {
   body=/claim
-  expect_gh '{"state":"open","assignees":[]}' api repos/owner/project/issues/7
-  expect_gh '{"state":"open","assignees":[{"login":"octo-claimant"},{"login":"alice"}]}' api -X POST repos/owner/project/issues/7/assignees -f 'assignees[]=octo-claimant'
-  expect_gh '{"state":"open","assignees":[{"login":"octo-claimant"},{"login":"alice"}]}' api repos/owner/project/issues/7
+  both_claimed octo-claimant alice
   expect_gh "$1" api --paginate --slurp 'repos/owner/project/issues/7/events?per_page=100'
   # shellcheck disable=SC2016
   expect_gh '' api repos/owner/project/issues/7/comments --input - 'body=@octo-claimant this issue is assigned to @alice. This run could not prove every assignment on it was made by this action, so no assignment was changed. Comment `/unclaim` (or `/release`) if you are giving up yours.' --silent
@@ -1055,9 +1061,7 @@ contested_loser_by_event_order() {
 # run answers Assigned to @octo-claimant on an issue held by two.
 contested_equal_event_ids() {
   body=/claim
-  expect_gh '{"state":"open","assignees":[]}' api repos/owner/project/issues/7
-  expect_gh '{"state":"open","assignees":[{"login":"octo-claimant"},{"login":"zara-helper"}]}' api -X POST repos/owner/project/issues/7/assignees -f 'assignees[]=octo-claimant'
-  expect_gh '{"state":"open","assignees":[{"login":"octo-claimant"},{"login":"zara-helper"}]}' api repos/owner/project/issues/7
+  both_claimed octo-claimant zara-helper
   expect_gh '[[{"id":800,"event":"assigned","actor":{"login":"octo-claimant","type":"User"},"assignee":{"login":"octo-claimant"},"assigner":{"login":"claim-token-account"}},{"id":800,"event":"assigned","actor":{"login":"zara-helper","type":"User"},"assignee":{"login":"zara-helper"},"assigner":{"login":"claim-token-account"}}]]' api --paginate --slurp 'repos/owner/project/issues/7/events?per_page=100'
   expect_gh '' api -X DELETE repos/owner/project/issues/7/assignees -f 'assignees[]=zara-helper' --silent
   expect_gh '' api repos/owner/project/issues/7/comments --input - 'body=Assigned to @octo-claimant. @zara-helper was assigned at the same time, so that assignment was removed.' --silent
@@ -1073,9 +1077,7 @@ contested_equal_event_ids() {
 # claim, on the one path where everything else bails.
 unassigned_login_spelling_clears_map() {
   body=/claim
-  expect_gh '{"state":"open","assignees":[]}' api repos/owner/project/issues/7
-  expect_gh '{"state":"open","assignees":[{"login":"Zara-Helper"},{"login":"octo-claimant"}]}' api -X POST repos/owner/project/issues/7/assignees -f 'assignees[]=octo-claimant'
-  expect_gh '{"state":"open","assignees":[{"login":"Zara-Helper"},{"login":"octo-claimant"}]}' api repos/owner/project/issues/7
+  both_claimed Zara-Helper octo-claimant
   # Backticks here are Markdown in the expected comment, not shell substitutions.
   # shellcheck disable=SC2016
   expect_gh '[[{"id":700,"event":"assigned","actor":{"login":"Zara-Helper","type":"User"},"assignee":{"login":"Zara-Helper"},"assigner":{"login":"claim-token-account"}},{"id":800,"event":"unassigned","actor":{"login":"zara-helper","type":"User"},"assignee":{"login":"zara-helper"},"assigner":{"login":"claim-token-account"}},{"id":900,"event":"assigned","actor":{"login":"octo-claimant","type":"User"},"assignee":{"login":"octo-claimant"},"assigner":{"login":"claim-token-account"}}]]' api --paginate --slurp 'repos/owner/project/issues/7/events?per_page=100'
@@ -1093,9 +1095,7 @@ unassigned_login_spelling_clears_map() {
 # assigned, and deletes octo-claimant instead.
 assigned_login_spelling_decides() {
   body=/claim
-  expect_gh '{"state":"open","assignees":[]}' api repos/owner/project/issues/7
-  expect_gh '{"state":"open","assignees":[{"login":"Zara-Helper"},{"login":"octo-claimant"}]}' api -X POST repos/owner/project/issues/7/assignees -f 'assignees[]=octo-claimant'
-  expect_gh '{"state":"open","assignees":[{"login":"Zara-Helper"},{"login":"octo-claimant"}]}' api repos/owner/project/issues/7
+  both_claimed Zara-Helper octo-claimant
   expect_gh '[[{"id":600,"event":"assigned","actor":{"login":"Zara-Helper","type":"User"},"assignee":{"login":"Zara-Helper"},"assigner":{"login":"claim-token-account"}},{"id":700,"event":"assigned","actor":{"login":"octo-claimant","type":"User"},"assignee":{"login":"octo-claimant"},"assigner":{"login":"claim-token-account"}},{"id":800,"event":"assigned","actor":{"login":"zara-helper","type":"User"},"assignee":{"login":"zara-helper"},"assigner":{"login":"claim-token-account"}}]]' api --paginate --slurp 'repos/owner/project/issues/7/events?per_page=100'
   expect_gh '' api -X DELETE repos/owner/project/issues/7/assignees -f 'assignees[]=Zara-Helper' --silent
   expect_gh '' api repos/owner/project/issues/7/comments --input - 'body=Assigned to @octo-claimant. @Zara-Helper was assigned at the same time, so that assignment was removed.' --silent
@@ -1141,9 +1141,7 @@ contested_third_identity_bails() {
 # shellcheck disable=SC2016
 cannot_attribute_missing_event() {
   body=/claim
-  expect_gh '{"state":"open","assignees":[]}' api repos/owner/project/issues/7
-  expect_gh '{"state":"open","assignees":[{"login":"octo-claimant"},{"login":"zara-helper"}]}' api -X POST repos/owner/project/issues/7/assignees -f 'assignees[]=octo-claimant'
-  expect_gh '{"state":"open","assignees":[{"login":"octo-claimant"},{"login":"zara-helper"}]}' api repos/owner/project/issues/7
+  both_claimed octo-claimant zara-helper
   expect_gh '[[{"id":800,"event":"assigned","actor":{"login":"octo-claimant","type":"User"},"assignee":{"login":"octo-claimant"},"assigner":{"login":"claim-token-account"}}]]' api --paginate --slurp 'repos/owner/project/issues/7/events?per_page=100'
   expect_gh '' api repos/owner/project/issues/7/comments --input - 'body=@octo-claimant this issue is assigned to @zara-helper. This run could not prove every assignment on it was made by this action, so no assignment was changed. Comment `/unclaim` (or `/release`) if you are giving up yours.' --silent
   run_claim 1
@@ -1171,9 +1169,7 @@ bail_with_actor_absent() {
 # shellcheck disable=SC2016
 unassigned_event_drops_from_current() {
   body=/claim
-  expect_gh '{"state":"open","assignees":[]}' api repos/owner/project/issues/7
-  expect_gh '{"state":"open","assignees":[{"login":"octo-claimant"},{"login":"zara-helper"}]}' api -X POST repos/owner/project/issues/7/assignees -f 'assignees[]=octo-claimant'
-  expect_gh '{"state":"open","assignees":[{"login":"octo-claimant"},{"login":"zara-helper"}]}' api repos/owner/project/issues/7
+  both_claimed octo-claimant zara-helper
   expect_gh '[[{"id":700,"event":"assigned","actor":{"login":"zara-helper","type":"User"},"assignee":{"login":"zara-helper"},"assigner":{"login":"claim-token-account"}},{"id":800,"event":"unassigned","actor":{"login":"zara-helper","type":"User"},"assignee":{"login":"zara-helper"},"assigner":{"login":"claim-token-account"}},{"id":900,"event":"assigned","actor":{"login":"octo-claimant","type":"User"},"assignee":{"login":"octo-claimant"},"assigner":{"login":"claim-token-account"}}]]' api --paginate --slurp 'repos/owner/project/issues/7/events?per_page=100'
   expect_gh '' api repos/owner/project/issues/7/comments --input - 'body=@octo-claimant this issue is assigned to @zara-helper. This run could not prove every assignment on it was made by this action, so no assignment was changed. Comment `/unclaim` (or `/release`) if you are giving up yours.' --silent
   run_claim 1
@@ -1185,9 +1181,7 @@ unassigned_event_drops_from_current() {
 # shellcheck disable=SC2016
 unreadable_event_field_bails() {
   body=/claim
-  expect_gh '{"state":"open","assignees":[]}' api repos/owner/project/issues/7
-  expect_gh '{"state":"open","assignees":[{"login":"octo-claimant"},{"login":"zara-helper"}]}' api -X POST repos/owner/project/issues/7/assignees -f 'assignees[]=octo-claimant'
-  expect_gh '{"state":"open","assignees":[{"login":"octo-claimant"},{"login":"zara-helper"}]}' api repos/owner/project/issues/7
+  both_claimed octo-claimant zara-helper
   expect_gh '[[{"event":"assigned","actor":{"login":"octo-claimant","type":"User"},"assignee":{"login":"octo-claimant"},"assigner":{"login":"claim-token-account"}},{"id":900,"event":"assigned","actor":{"login":"zara-helper","type":"User"},"assignee":{"login":"zara-helper"},"assigner":{"login":"claim-token-account"}}]]' api --paginate --slurp 'repos/owner/project/issues/7/events?per_page=100'
   expect_gh '' api repos/owner/project/issues/7/comments --input - 'body=@octo-claimant this issue is assigned to @zara-helper. This run could not prove every assignment on it was made by this action, so no assignment was changed. Comment `/unclaim` (or `/release`) if you are giving up yours.' --silent
   run_claim 1
@@ -1200,9 +1194,7 @@ unreadable_event_field_bails() {
 # malformed event from years ago disable every future claim on this issue.
 contested_unrelated_events_ignored() {
   body=/claim
-  expect_gh '{"state":"open","assignees":[]}' api repos/owner/project/issues/7
-  expect_gh '{"state":"open","assignees":[{"login":"octo-claimant"},{"login":"zara-helper"}]}' api -X POST repos/owner/project/issues/7/assignees -f 'assignees[]=octo-claimant'
-  expect_gh '{"state":"open","assignees":[{"login":"octo-claimant"},{"login":"zara-helper"}]}' api repos/owner/project/issues/7
+  both_claimed octo-claimant zara-helper
   expect_gh '[[{"id":50,"event":"assigned","actor":{"login":"ghost-account"},"assignee":null},{"id":60,"event":"assigned","actor":{"login":"someone-else","type":"User"},"assignee":{"login":"someone-else"},"assigner":{"login":"claim-token-account"}},{"id":800,"event":"assigned","actor":{"login":"octo-claimant","type":"User"},"assignee":{"login":"octo-claimant"},"assigner":{"login":"claim-token-account"}},{"id":900,"event":"assigned","actor":{"login":"zara-helper","type":"User"},"assignee":{"login":"zara-helper"},"assigner":{"login":"claim-token-account"}}]]' api --paginate --slurp 'repos/owner/project/issues/7/events?per_page=100'
   expect_gh '' api -X DELETE repos/owner/project/issues/7/assignees -f 'assignees[]=zara-helper' --silent
   expect_gh '' api repos/owner/project/issues/7/comments --input - 'body=Assigned to @octo-claimant. @zara-helper was assigned at the same time, so that assignment was removed.' --silent
@@ -1285,9 +1277,7 @@ no_assignees_left_after_peer_removals() {
 malformed_events_pages() {
   body=/claim
   expected_error='issue events must be an array of pages'
-  expect_gh '{"state":"open","assignees":[]}' api repos/owner/project/issues/7
-  expect_gh '{"state":"open","assignees":[{"login":"octo-claimant"},{"login":"zara-helper"}]}' api -X POST repos/owner/project/issues/7/assignees -f 'assignees[]=octo-claimant'
-  expect_gh '{"state":"open","assignees":[{"login":"octo-claimant"},{"login":"zara-helper"}]}' api repos/owner/project/issues/7
+  both_claimed octo-claimant zara-helper
   expect_gh '{"state":"open"}' api --paginate --slurp 'repos/owner/project/issues/7/events?per_page=100'
   run_claim 1
 }
@@ -1295,9 +1285,7 @@ malformed_events_pages() {
 malformed_events_page() {
   body=/claim
   expected_error='issue events must be an array of pages'
-  expect_gh '{"state":"open","assignees":[]}' api repos/owner/project/issues/7
-  expect_gh '{"state":"open","assignees":[{"login":"octo-claimant"},{"login":"zara-helper"}]}' api -X POST repos/owner/project/issues/7/assignees -f 'assignees[]=octo-claimant'
-  expect_gh '{"state":"open","assignees":[{"login":"octo-claimant"},{"login":"zara-helper"}]}' api repos/owner/project/issues/7
+  both_claimed octo-claimant zara-helper
   expect_gh '[{"id":800,"event":"assigned","actor":{"login":"octo-claimant","type":"User"},"assignee":{"login":"octo-claimant"},"assigner":{"login":"claim-token-account"}}]' api --paginate --slurp 'repos/owner/project/issues/7/events?per_page=100'
   run_claim 1
 }
@@ -1305,9 +1293,7 @@ malformed_events_page() {
 malformed_events_object() {
   body=/claim
   expected_error='issue events must contain event objects'
-  expect_gh '{"state":"open","assignees":[]}' api repos/owner/project/issues/7
-  expect_gh '{"state":"open","assignees":[{"login":"octo-claimant"},{"login":"zara-helper"}]}' api -X POST repos/owner/project/issues/7/assignees -f 'assignees[]=octo-claimant'
-  expect_gh '{"state":"open","assignees":[{"login":"octo-claimant"},{"login":"zara-helper"}]}' api repos/owner/project/issues/7
+  both_claimed octo-claimant zara-helper
   expect_gh '[["not an event"]]' api --paginate --slurp 'repos/owner/project/issues/7/events?per_page=100'
   run_claim 1
 }
@@ -2082,9 +2068,7 @@ contested_hand_assignment_bails_integration() { installation_token; settle_refus
 contested_integration_still_settles() {
   body=/claim
   installation_token
-  expect_gh '{"state":"open","assignees":[]}' api repos/owner/project/issues/7
-  expect_gh '{"state":"open","assignees":[{"login":"octo-claimant"},{"login":"zara-helper"}]}' api -X POST repos/owner/project/issues/7/assignees -f 'assignees[]=octo-claimant'
-  expect_gh '{"state":"open","assignees":[{"login":"octo-claimant"},{"login":"zara-helper"}]}' api repos/owner/project/issues/7
+  both_claimed octo-claimant zara-helper
   expect_gh '[[{"id":700,"event":"assigned","actor":{"login":"octo-claimant","type":"User"},"assignee":{"login":"octo-claimant"},"assigner":{"login":"github-actions[bot]","type":"Bot"}},{"id":800,"event":"assigned","actor":{"login":"zara-helper","type":"User"},"assignee":{"login":"zara-helper"},"assigner":{"login":"github-actions[bot]","type":"Bot"}}]]' api --paginate --slurp 'repos/owner/project/issues/7/events?per_page=100'
   expect_gh '' api -X DELETE repos/owner/project/issues/7/assignees -f 'assignees[]=zara-helper' --silent
   expect_gh '' api repos/owner/project/issues/7/comments --input - 'body=Assigned to @octo-claimant. @zara-helper was assigned at the same time, so that assignment was removed.' --silent
