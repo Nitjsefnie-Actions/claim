@@ -40,8 +40,8 @@ class IssueDeletedError(Exception):
 
 
 def read_stderr(stderr_text):
-    # GH_DEBUG or DEBUG puts gh's log, bodies included, before its own message, and gh 2.98.0 ends
-    # that log with this line. A body cut off mid-read shows in the log alone: gh can exit 0 on it.
+    # GH_DEBUG or DEBUG puts gh's log before its own message, and gh 2.98.0 ends that log with this
+    # line. At `api` the log holds bodies, and gh can exit 0 on a cut-off one, named only there.
     log, _, message = stderr_text.rpartition("\n* Request took ")
     return log.rpartition("\n")[2].startswith("* cannot read body: "), message
 
