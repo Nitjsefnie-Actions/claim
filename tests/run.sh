@@ -607,7 +607,7 @@ cap_search_transport_failure() {
 }
 
 
-# The slurped events answer an expiry case expects. The first argument is the
+# The events answer an expiry case expects. The first argument is the
 # events' assigner as LOGIN or LOGIN|TYPE; each following spec is ID|LOGIN|AGE
 # where AGE is DAYS, DAYS:HOURS (hours may be negative) or `none` for an
 # event with no readable created_at. Ids stay in the order given.
@@ -632,7 +632,7 @@ for spec in sys.argv[2:]:
                                 hours=float(hours) if hours else 0.0)
         event["created_at"] = stamp.strftime("%Y-%m-%dT%H:%M:%SZ")
     events.append(event)
-print(json.dumps([events], separators=(",", ":")))
+print(json.dumps(events, separators=(",", ":")))
 PYTIMELINE
 }
 
@@ -647,7 +647,7 @@ alice_holds() {
   body=/claim
   CLAIM_EXPIRE=7
   expect_gh '{"state":"open","assignees":[{"login":"alice"}]}' api repos/owner/project/issues/7
-  expect_gh "$1" api --paginate --slurp 'repos/owner/project/issues/7/events?per_page=100'
+  expect_gh "$1" api 'repos/owner/project/issues/7/events?per_page=100'
 }
 
 # Each site's refusal: $1 is the events answer, then the expected run log.
@@ -664,7 +664,7 @@ release_refused() {
   CLAIM_EXPIRE=7
   expect_gh '{"state":"open","assignees":[{"login":"alice"}]}' api repos/owner/project/issues/7
   expect_gh '{"permission":"write","role_name":"write"}' api repos/owner/project/collaborators/octo-maintainer/permission
-  expect_gh "$1" api --paginate --slurp 'repos/owner/project/issues/7/events?per_page=100'
+  expect_gh "$1" api 'repos/owner/project/issues/7/events?per_page=100'
   # shellcheck disable=SC2016
   expect_gh '' api repos/owner/project/issues/7/comments --input - 'body=@octo-maintainer you are not assigned to this issue, so there is nothing to give up.' --silent
   run_claim 0
@@ -681,7 +681,7 @@ both_claimed() {
 settle_refused() {
   body=/claim
   both_claimed octo-claimant alice
-  expect_gh "$1" api --paginate --slurp 'repos/owner/project/issues/7/events?per_page=100'
+  expect_gh "$1" api 'repos/owner/project/issues/7/events?per_page=100'
   # shellcheck disable=SC2016
   expect_gh '' api repos/owner/project/issues/7/comments --input - 'body=@octo-claimant this issue is assigned to @alice. This run could not prove every assignment on it was made by this action, so no assignment was changed. Comment `/unclaim` (or `/release`) if you are giving up yours.' --silent
   run_claim 1
@@ -690,7 +690,7 @@ settle_refused() {
 # Refused at all three sites: another App's bot, and no assigner at all.
 other_app() { expected_timeline 'claim-app[bot]|Bot' '600|octo-claimant|8' '700|alice|8'; }
 # 800 is neither skipped for the ours 700 nor read through its actor.
-NO_ASSIGNER='[[{"id":600,"event":"assigned","actor":{"login":"octo-claimant","type":"User"},"assignee":{"login":"octo-claimant"},"assigner":{"login":"claim-token-account"},"created_at":"2020-01-01T00:00:00Z"},{"id":700,"event":"assigned","actor":{"login":"alice","type":"User"},"assignee":{"login":"alice"},"assigner":{"login":"claim-token-account"},"created_at":"2020-01-01T00:00:00Z"},{"id":800,"event":"assigned","actor":{"login":"claim-token-account"},"assignee":{"login":"alice"},"created_at":"2020-01-02T00:00:00Z"}]]'
+NO_ASSIGNER='[{"id":600,"event":"assigned","actor":{"login":"octo-claimant","type":"User"},"assignee":{"login":"octo-claimant"},"assigner":{"login":"claim-token-account"},"created_at":"2020-01-01T00:00:00Z"},{"id":700,"event":"assigned","actor":{"login":"alice","type":"User"},"assignee":{"login":"alice"},"assigner":{"login":"claim-token-account"},"created_at":"2020-01-01T00:00:00Z"},{"id":800,"event":"assigned","actor":{"login":"claim-token-account"},"assignee":{"login":"alice"},"created_at":"2020-01-02T00:00:00Z"}]'
 expire_takeover_other_app_refused() { installation_token; takeover_refused "$(other_app)"; }
 expire_release_other_app_refused() { installation_token; release_refused "$(other_app)"; }
 contested_other_app_bails() { installation_token; settle_refused "$(other_app)"; }
@@ -778,6 +778,10 @@ expire_takeover_boundary_day() { takeover_refused "$(expected_timeline claim-tok
 # re-read confirms, and the reply names holder, age and actor.
 expire_takeover_expired() {
   alice_holds "$(expected_timeline "${1:-claim-token-account}" '800|alice|7:1')"
+  alice_taken_over
+}
+
+alice_taken_over() {
   expect_gh '' api -X DELETE repos/owner/project/issues/7/assignees -f 'assignees[]=alice' --silent
   expect_gh '{"state":"open","assignees":[{"login":"octo-claimant"}]}' api -X POST repos/owner/project/issues/7/assignees -f 'assignees[]=octo-claimant'
   expect_gh '{"state":"open","assignees":[{"login":"octo-claimant"}]}' api repos/owner/project/issues/7
@@ -789,6 +793,17 @@ expire_takeover_expired() {
 # in different places: the expired claim is still the action's own.
 expire_takeover_assigner_case_blind() { printf '%s\n' '{"login":"Claim-Token-Account","type":"User"}' > "$GH_CASE/identity.response"; expire_takeover_expired claim-token-ACCOUNT; }
 
+# Each page is a call of its own: an unanswered one is retried alone, and the
+# claim found only on the second page still expires.
+events_read_page_by_page() {
+  local next='https://api.github.com/repositories/1/issues/7/events?per_page=100&page=2'
+  alice_holds '[]'
+  printf 'HTTP/2.0 200 OK\nLink: <https://a/b?page=1>; rel="prev", <%s>; rel="next"' "$next" > "$GH_CASE/response.2.head"
+  expect_gh_failure 1 'Get "https://a/b": EOF' api "$next"
+  expect_gh "$(expected_timeline claim-token-account '800|alice|7:1')" api "$next"
+  alice_taken_over
+}
+
 # Two expired holders: both are removed in login order and the reply names
 # each with its own age, under the default token.
 expire_takeover_multiple_expired() {
@@ -796,7 +811,7 @@ expire_takeover_multiple_expired() {
   CLAIM_EXPIRE=7
   installation_token
   expect_gh '{"state":"open","assignees":[{"login":"alice"},{"login":"bob"}]}' api repos/owner/project/issues/7
-  expect_gh "$(expected_timeline 'github-actions[bot]|Bot' '800|alice|9' '810|bob|8')" api --paginate --slurp 'repos/owner/project/issues/7/events?per_page=100'
+  expect_gh "$(expected_timeline 'github-actions[bot]|Bot' '800|alice|9' '810|bob|8')" api 'repos/owner/project/issues/7/events?per_page=100'
   expect_gh '' api -X DELETE repos/owner/project/issues/7/assignees -f 'assignees[]=alice' --silent
   expect_gh '' api -X DELETE repos/owner/project/issues/7/assignees -f 'assignees[]=bob' --silent
   expect_gh '{"state":"open","assignees":[{"login":"octo-claimant"}]}' api -X POST repos/owner/project/issues/7/assignees -f 'assignees[]=octo-claimant'
@@ -861,7 +876,7 @@ expire_takeover_mixed_created_at() {
   body=/claim
   CLAIM_EXPIRE=7
   expect_gh '{"state":"open","assignees":[{"login":"alice"},{"login":"zoe-helper"}]}' api repos/owner/project/issues/7
-  expect_gh "$(expected_timeline claim-token-account '800|alice|8' '810|zoe-helper|none')" api --paginate --slurp 'repos/owner/project/issues/7/events?per_page=100'
+  expect_gh "$(expected_timeline claim-token-account '800|alice|8' '810|zoe-helper|none')" api 'repos/owner/project/issues/7/events?per_page=100'
   expect_gh '' api -X DELETE repos/owner/project/issues/7/assignees -f 'assignees[]=alice' --silent
   expect_gh '{"state":"open","assignees":[{"login":"octo-claimant"}]}' api -X POST repos/owner/project/issues/7/assignees -f 'assignees[]=octo-claimant'
   expect_gh '{"state":"open","assignees":[{"login":"octo-claimant"},{"login":"zoe-helper"}]}' api repos/owner/project/issues/7
@@ -929,7 +944,7 @@ release_by_role() {
   CLAIM_EXPIRE=7
   expect_gh '{"state":"open","assignees":[{"login":"alice"}]}' api repos/owner/project/issues/7
   expect_gh "{\"permission\":\"$1\",\"role_name\":\"$1\"}" api repos/owner/project/collaborators/octo-maintainer/permission
-  expect_gh "$(expected_timeline claim-token-account '800|alice|8')" api --paginate --slurp 'repos/owner/project/issues/7/events?per_page=100'
+  expect_gh "$(expected_timeline claim-token-account '800|alice|8')" api 'repos/owner/project/issues/7/events?per_page=100'
   expect_gh '' api -X DELETE repos/owner/project/issues/7/assignees -f 'assignees[]=alice' --silent
   expect_gh '' api repos/owner/project/issues/7/comments --input - "body=@octo-maintainer has released @alice's expired claim (held 8 day(s))." --silent
   run_claim 0 $'released expired claim of alice (held 8 day(s))\n'
@@ -948,7 +963,7 @@ expire_release_mixed_created_at() {
   CLAIM_EXPIRE=7
   expect_gh '{"state":"open","assignees":[{"login":"alice"},{"login":"zoe-helper"}]}' api repos/owner/project/issues/7
   expect_gh '{"permission":"write","role_name":"write"}' api repos/owner/project/collaborators/octo-maintainer/permission
-  expect_gh "$(expected_timeline claim-token-account '800|alice|8' '810|zoe-helper|7:-1')" api --paginate --slurp 'repos/owner/project/issues/7/events?per_page=100'
+  expect_gh "$(expected_timeline claim-token-account '800|alice|8' '810|zoe-helper|7:-1')" api 'repos/owner/project/issues/7/events?per_page=100'
   expect_gh '' api -X DELETE repos/owner/project/issues/7/assignees -f 'assignees[]=alice' --silent
   expect_gh '' api repos/owner/project/issues/7/comments --input - "body=@octo-maintainer has released @alice's expired claim (held 8 day(s))." --silent
   run_claim 0 $'released expired claim of alice (held 8 day(s))\n'
@@ -971,7 +986,7 @@ expire_release_integration_token() {
   installation_token
   expect_gh '{"state":"open","assignees":[{"login":"alice"}]}' api repos/owner/project/issues/7
   expect_gh '{"permission":"write","role_name":"write"}' api repos/owner/project/collaborators/octo-maintainer/permission
-  expect_gh "$(expected_timeline 'github-actions[bot]|Bot' '800|alice|8')" api --paginate --slurp 'repos/owner/project/issues/7/events?per_page=100'
+  expect_gh "$(expected_timeline 'github-actions[bot]|Bot' '800|alice|8')" api 'repos/owner/project/issues/7/events?per_page=100'
   expect_gh '' api -X DELETE repos/owner/project/issues/7/assignees -f 'assignees[]=alice' --silent
   expect_gh '' api repos/owner/project/issues/7/comments --input - "body=@octo-maintainer has released @alice's expired claim (held 8 day(s))." --silent
   run_claim 0 $'released expired claim of alice (held 8 day(s))\n'
@@ -985,7 +1000,7 @@ expire_release_multiple_expired() {
   CLAIM_EXPIRE=7
   expect_gh '{"state":"open","assignees":[{"login":"alice"},{"login":"bob"}]}' api repos/owner/project/issues/7
   expect_gh '{"permission":"write","role_name":"write"}' api repos/owner/project/collaborators/octo-maintainer/permission
-  expect_gh "$(expected_timeline claim-token-account '800|alice|9' '810|bob|8')" api --paginate --slurp 'repos/owner/project/issues/7/events?per_page=100'
+  expect_gh "$(expected_timeline claim-token-account '800|alice|9' '810|bob|8')" api 'repos/owner/project/issues/7/events?per_page=100'
   expect_gh '' api -X DELETE repos/owner/project/issues/7/assignees -f 'assignees[]=alice' --silent
   expect_gh '' api -X DELETE repos/owner/project/issues/7/assignees -f 'assignees[]=bob' --silent
   expect_gh '' api repos/owner/project/issues/7/comments --input - "body=@octo-maintainer has released @alice's expired claim (held 9 day(s)) and @bob's expired claim (held 8 day(s))." --silent
@@ -1000,7 +1015,7 @@ expire_release_later_delete_fails() {
   expected_error='gh: Resource not accessible by integration (HTTP 403)'
   expect_gh '{"state":"open","assignees":[{"login":"alice"},{"login":"bob"}]}' api repos/owner/project/issues/7
   expect_gh '{"permission":"write","role_name":"write"}' api repos/owner/project/collaborators/octo-maintainer/permission
-  expect_gh "$(expected_timeline claim-token-account '800|alice|9' '810|bob|8')" api --paginate --slurp 'repos/owner/project/issues/7/events?per_page=100'
+  expect_gh "$(expected_timeline claim-token-account '800|alice|9' '810|bob|8')" api 'repos/owner/project/issues/7/events?per_page=100'
   expect_gh '' api -X DELETE repos/owner/project/issues/7/assignees -f 'assignees[]=alice' --silent
   expect_gh_failure 1 "$expected_error" api -X DELETE repos/owner/project/issues/7/assignees -f 'assignees[]=bob' --silent
   run_claim 1 $'released expired claim of alice (held 9 day(s))\n'
@@ -1034,7 +1049,7 @@ contested_winner_by_event_order() {
   expect_gh '{"state":"open","assignees":[]}' api repos/owner/project/issues/7
   expect_gh '{"state":"open","assignees":[{"login":"alice"},{"login":"yuki-dev"}]}' api -X POST repos/owner/project/issues/7/assignees -f 'assignees[]=yuki-dev'
   expect_gh '{"state":"open","assignees":[{"login":"alice"},{"login":"yuki-dev"}]}' api repos/owner/project/issues/7
-  expect_gh '[[{"id":800,"event":"assigned","actor":{"login":"yuki-dev","type":"User"},"assignee":{"login":"yuki-dev"},"assigner":{"login":"claim-token-account"}},{"id":900,"event":"assigned","actor":{"login":"alice","type":"User"},"assignee":{"login":"alice"},"assigner":{"login":"claim-token-account"}},{"id":950,"event":"labeled","actor":{"login":"claim-token-account"}}]]' api --paginate --slurp 'repos/owner/project/issues/7/events?per_page=100'
+  expect_gh '[{"id":800,"event":"assigned","actor":{"login":"yuki-dev","type":"User"},"assignee":{"login":"yuki-dev"},"assigner":{"login":"claim-token-account"}},{"id":900,"event":"assigned","actor":{"login":"alice","type":"User"},"assignee":{"login":"alice"},"assigner":{"login":"claim-token-account"}},{"id":950,"event":"labeled","actor":{"login":"claim-token-account"}}]' api 'repos/owner/project/issues/7/events?per_page=100'
   expect_gh '' api -X DELETE repos/owner/project/issues/7/assignees -f 'assignees[]=alice' --silent
   expect_gh '' api repos/owner/project/issues/7/comments --input - 'body=Assigned to @yuki-dev. @alice was assigned at the same time, so that assignment was removed.' --silent
   run_claim 0
@@ -1050,7 +1065,7 @@ contested_loser_by_event_order() {
   expect_gh '{"state":"open","assignees":[]}' api repos/owner/project/issues/7
   expect_gh '{"state":"open","assignees":[{"login":"alice"},{"login":"zoe-helper"}]}' api -X POST repos/owner/project/issues/7/assignees -f 'assignees[]=alice'
   expect_gh '{"state":"open","assignees":[{"login":"alice"},{"login":"zoe-helper"}]}' api repos/owner/project/issues/7
-  expect_gh '[[{"id":800,"event":"assigned","actor":{"login":"zoe-helper","type":"User"},"assignee":{"login":"zoe-helper"},"assigner":{"login":"claim-token-account"}},{"id":900,"event":"assigned","actor":{"login":"alice","type":"User"},"assignee":{"login":"alice"},"assigner":{"login":"claim-token-account"}}]]' api --paginate --slurp 'repos/owner/project/issues/7/events?per_page=100'
+  expect_gh '[{"id":800,"event":"assigned","actor":{"login":"zoe-helper","type":"User"},"assignee":{"login":"zoe-helper"},"assigner":{"login":"claim-token-account"}},{"id":900,"event":"assigned","actor":{"login":"alice","type":"User"},"assignee":{"login":"alice"},"assigner":{"login":"claim-token-account"}}]' api 'repos/owner/project/issues/7/events?per_page=100'
   expect_gh '' api -X DELETE repos/owner/project/issues/7/assignees -f 'assignees[]=alice' --silent
   expect_gh '' api repos/owner/project/issues/7/comments --input - 'body=You and @zoe-helper claimed this issue at the same time, and @zoe-helper holds it, so your claim was released.' --silent
   run_claim 0
@@ -1062,7 +1077,7 @@ contested_loser_by_event_order() {
 contested_equal_event_ids() {
   body=/claim
   both_claimed octo-claimant zara-helper
-  expect_gh '[[{"id":800,"event":"assigned","actor":{"login":"octo-claimant","type":"User"},"assignee":{"login":"octo-claimant"},"assigner":{"login":"claim-token-account"}},{"id":800,"event":"assigned","actor":{"login":"zara-helper","type":"User"},"assignee":{"login":"zara-helper"},"assigner":{"login":"claim-token-account"}}]]' api --paginate --slurp 'repos/owner/project/issues/7/events?per_page=100'
+  expect_gh '[{"id":800,"event":"assigned","actor":{"login":"octo-claimant","type":"User"},"assignee":{"login":"octo-claimant"},"assigner":{"login":"claim-token-account"}},{"id":800,"event":"assigned","actor":{"login":"zara-helper","type":"User"},"assignee":{"login":"zara-helper"},"assigner":{"login":"claim-token-account"}}]' api 'repos/owner/project/issues/7/events?per_page=100'
   expect_gh '' api -X DELETE repos/owner/project/issues/7/assignees -f 'assignees[]=zara-helper' --silent
   expect_gh '' api repos/owner/project/issues/7/comments --input - 'body=Assigned to @octo-claimant. @zara-helper was assigned at the same time, so that assignment was removed.' --silent
   run_claim 0
@@ -1080,7 +1095,7 @@ unassigned_login_spelling_clears_map() {
   both_claimed Zara-Helper octo-claimant
   # Backticks here are Markdown in the expected comment, not shell substitutions.
   # shellcheck disable=SC2016
-  expect_gh '[[{"id":700,"event":"assigned","actor":{"login":"Zara-Helper","type":"User"},"assignee":{"login":"Zara-Helper"},"assigner":{"login":"claim-token-account"}},{"id":800,"event":"unassigned","actor":{"login":"zara-helper","type":"User"},"assignee":{"login":"zara-helper"},"assigner":{"login":"claim-token-account"}},{"id":900,"event":"assigned","actor":{"login":"octo-claimant","type":"User"},"assignee":{"login":"octo-claimant"},"assigner":{"login":"claim-token-account"}}]]' api --paginate --slurp 'repos/owner/project/issues/7/events?per_page=100'
+  expect_gh '[{"id":700,"event":"assigned","actor":{"login":"Zara-Helper","type":"User"},"assignee":{"login":"Zara-Helper"},"assigner":{"login":"claim-token-account"}},{"id":800,"event":"unassigned","actor":{"login":"zara-helper","type":"User"},"assignee":{"login":"zara-helper"},"assigner":{"login":"claim-token-account"}},{"id":900,"event":"assigned","actor":{"login":"octo-claimant","type":"User"},"assignee":{"login":"octo-claimant"},"assigner":{"login":"claim-token-account"}}]' api 'repos/owner/project/issues/7/events?per_page=100'
   # Backticks here are Markdown in the expected comment, not shell substitutions.
   # shellcheck disable=SC2016
   expect_gh '' api repos/owner/project/issues/7/comments --input - 'body=@octo-claimant this issue is assigned to @Zara-Helper. This run could not prove every assignment on it was made by this action, so no assignment was changed. Comment `/unclaim` (or `/release`) if you are giving up yours.' --silent
@@ -1096,7 +1111,7 @@ unassigned_login_spelling_clears_map() {
 assigned_login_spelling_decides() {
   body=/claim
   both_claimed Zara-Helper octo-claimant
-  expect_gh '[[{"id":600,"event":"assigned","actor":{"login":"Zara-Helper","type":"User"},"assignee":{"login":"Zara-Helper"},"assigner":{"login":"claim-token-account"}},{"id":700,"event":"assigned","actor":{"login":"octo-claimant","type":"User"},"assignee":{"login":"octo-claimant"},"assigner":{"login":"claim-token-account"}},{"id":800,"event":"assigned","actor":{"login":"zara-helper","type":"User"},"assignee":{"login":"zara-helper"},"assigner":{"login":"claim-token-account"}}]]' api --paginate --slurp 'repos/owner/project/issues/7/events?per_page=100'
+  expect_gh '[{"id":600,"event":"assigned","actor":{"login":"Zara-Helper","type":"User"},"assignee":{"login":"Zara-Helper"},"assigner":{"login":"claim-token-account"}},{"id":700,"event":"assigned","actor":{"login":"octo-claimant","type":"User"},"assignee":{"login":"octo-claimant"},"assigner":{"login":"claim-token-account"}},{"id":800,"event":"assigned","actor":{"login":"zara-helper","type":"User"},"assignee":{"login":"zara-helper"},"assigner":{"login":"claim-token-account"}}]' api 'repos/owner/project/issues/7/events?per_page=100'
   expect_gh '' api -X DELETE repos/owner/project/issues/7/assignees -f 'assignees[]=Zara-Helper' --silent
   expect_gh '' api repos/owner/project/issues/7/comments --input - 'body=Assigned to @octo-claimant. @Zara-Helper was assigned at the same time, so that assignment was removed.' --silent
   run_claim 0
@@ -1112,7 +1127,7 @@ contested_assign_cycle_decides_current_event() {
   expect_gh '{"state":"open","assignees":[]}' api repos/owner/project/issues/7
   expect_gh '{"state":"open","assignees":[{"login":"yuki-dev"},{"login":"zara-helper"}]}' api -X POST repos/owner/project/issues/7/assignees -f 'assignees[]=yuki-dev'
   expect_gh '{"state":"open","assignees":[{"login":"yuki-dev"},{"login":"zara-helper"}]}' api repos/owner/project/issues/7
-  expect_gh '[[{"id":100,"event":"assigned","actor":{"login":"zara-helper","type":"User"},"assignee":{"login":"zara-helper"},"assigner":{"login":"claim-token-account"}},{"id":200,"event":"unassigned","actor":{"login":"zara-helper","type":"User"},"assignee":{"login":"zara-helper"},"assigner":{"login":"claim-token-account"}},{"id":250,"event":"assigned","actor":{"login":"yuki-dev","type":"User"},"assignee":{"login":"yuki-dev"},"assigner":{"login":"claim-token-account"}},{"id":300,"event":"assigned","actor":{"login":"zara-helper","type":"User"},"assignee":{"login":"zara-helper"},"assigner":{"login":"claim-token-account"}}]]' api --paginate --slurp 'repos/owner/project/issues/7/events?per_page=100'
+  expect_gh '[{"id":100,"event":"assigned","actor":{"login":"zara-helper","type":"User"},"assignee":{"login":"zara-helper"},"assigner":{"login":"claim-token-account"}},{"id":200,"event":"unassigned","actor":{"login":"zara-helper","type":"User"},"assignee":{"login":"zara-helper"},"assigner":{"login":"claim-token-account"}},{"id":250,"event":"assigned","actor":{"login":"yuki-dev","type":"User"},"assignee":{"login":"yuki-dev"},"assigner":{"login":"claim-token-account"}},{"id":300,"event":"assigned","actor":{"login":"zara-helper","type":"User"},"assignee":{"login":"zara-helper"},"assigner":{"login":"claim-token-account"}}]' api 'repos/owner/project/issues/7/events?per_page=100'
   expect_gh '' api -X DELETE repos/owner/project/issues/7/assignees -f 'assignees[]=zara-helper' --silent
   expect_gh '' api repos/owner/project/issues/7/comments --input - 'body=Assigned to @yuki-dev. @zara-helper was assigned at the same time, so that assignment was removed.' --silent
   run_claim 0
@@ -1130,7 +1145,7 @@ contested_third_identity_bails() {
   expect_gh '{"state":"open","assignees":[]}' api repos/owner/project/issues/7
   expect_gh '{"state":"open","assignees":[{"login":"aaron-maintainer"},{"login":"alice"},{"login":"octo-claimant"}]}' api -X POST repos/owner/project/issues/7/assignees -f 'assignees[]=octo-claimant'
   expect_gh '{"state":"open","assignees":[{"login":"aaron-maintainer"},{"login":"alice"},{"login":"octo-claimant"}]}' api repos/owner/project/issues/7
-  expect_gh '[[{"id":700,"event":"assigned","actor":{"login":"aaron-maintainer","type":"User"},"assignee":{"login":"aaron-maintainer"},"assigner":{"login":"aaron-maintainer"}},{"id":800,"event":"assigned","actor":{"login":"alice","type":"User"},"assignee":{"login":"alice"},"assigner":{"login":"claim-token-account"}},{"id":900,"event":"assigned","actor":{"login":"octo-claimant","type":"User"},"assignee":{"login":"octo-claimant"},"assigner":{"login":"claim-token-account"}}]]' api --paginate --slurp 'repos/owner/project/issues/7/events?per_page=100'
+  expect_gh '[{"id":700,"event":"assigned","actor":{"login":"aaron-maintainer","type":"User"},"assignee":{"login":"aaron-maintainer"},"assigner":{"login":"aaron-maintainer"}},{"id":800,"event":"assigned","actor":{"login":"alice","type":"User"},"assignee":{"login":"alice"},"assigner":{"login":"claim-token-account"}},{"id":900,"event":"assigned","actor":{"login":"octo-claimant","type":"User"},"assignee":{"login":"octo-claimant"},"assigner":{"login":"claim-token-account"}}]' api 'repos/owner/project/issues/7/events?per_page=100'
   expect_gh '' api repos/owner/project/issues/7/comments --input - 'body=@octo-claimant this issue is assigned to @aaron-maintainer, @alice. This run could not prove every assignment on it was made by this action, so no assignment was changed. Comment `/unclaim` (or `/release`) if you are giving up yours.' --silent
   run_claim 1
 }
@@ -1142,7 +1157,7 @@ contested_third_identity_bails() {
 cannot_attribute_missing_event() {
   body=/claim
   both_claimed octo-claimant zara-helper
-  expect_gh '[[{"id":800,"event":"assigned","actor":{"login":"octo-claimant","type":"User"},"assignee":{"login":"octo-claimant"},"assigner":{"login":"claim-token-account"}}]]' api --paginate --slurp 'repos/owner/project/issues/7/events?per_page=100'
+  expect_gh '[{"id":800,"event":"assigned","actor":{"login":"octo-claimant","type":"User"},"assignee":{"login":"octo-claimant"},"assigner":{"login":"claim-token-account"}}]' api 'repos/owner/project/issues/7/events?per_page=100'
   expect_gh '' api repos/owner/project/issues/7/comments --input - 'body=@octo-claimant this issue is assigned to @zara-helper. This run could not prove every assignment on it was made by this action, so no assignment was changed. Comment `/unclaim` (or `/release`) if you are giving up yours.' --silent
   run_claim 1
 }
@@ -1157,7 +1172,7 @@ bail_with_actor_absent() {
   expect_gh '{"state":"open","assignees":[]}' api repos/owner/project/issues/7
   expect_gh '{"state":"open","assignees":[{"login":"alice"},{"login":"zara-helper"},{"login":"octo-claimant"}]}' api -X POST repos/owner/project/issues/7/assignees -f 'assignees[]=octo-claimant'
   expect_gh '{"state":"open","assignees":[{"login":"alice"},{"login":"zara-helper"}]}' api repos/owner/project/issues/7
-  expect_gh '[[{"id":800,"event":"assigned","actor":{"login":"alice","type":"User"},"assignee":{"login":"alice"},"assigner":{"login":"claim-token-account"}}]]' api --paginate --slurp 'repos/owner/project/issues/7/events?per_page=100'
+  expect_gh '[{"id":800,"event":"assigned","actor":{"login":"alice","type":"User"},"assignee":{"login":"alice"},"assigner":{"login":"claim-token-account"}}]' api 'repos/owner/project/issues/7/events?per_page=100'
   expect_gh '' api repos/owner/project/issues/7/comments --input - 'body=@octo-claimant this issue is assigned to @alice, @zara-helper. This run could not prove every assignment on it was made by this action, so no assignment was changed. You are not assigned to this issue.' --silent
   run_claim 1
 }
@@ -1170,7 +1185,7 @@ bail_with_actor_absent() {
 unassigned_event_drops_from_current() {
   body=/claim
   both_claimed octo-claimant zara-helper
-  expect_gh '[[{"id":700,"event":"assigned","actor":{"login":"zara-helper","type":"User"},"assignee":{"login":"zara-helper"},"assigner":{"login":"claim-token-account"}},{"id":800,"event":"unassigned","actor":{"login":"zara-helper","type":"User"},"assignee":{"login":"zara-helper"},"assigner":{"login":"claim-token-account"}},{"id":900,"event":"assigned","actor":{"login":"octo-claimant","type":"User"},"assignee":{"login":"octo-claimant"},"assigner":{"login":"claim-token-account"}}]]' api --paginate --slurp 'repos/owner/project/issues/7/events?per_page=100'
+  expect_gh '[{"id":700,"event":"assigned","actor":{"login":"zara-helper","type":"User"},"assignee":{"login":"zara-helper"},"assigner":{"login":"claim-token-account"}},{"id":800,"event":"unassigned","actor":{"login":"zara-helper","type":"User"},"assignee":{"login":"zara-helper"},"assigner":{"login":"claim-token-account"}},{"id":900,"event":"assigned","actor":{"login":"octo-claimant","type":"User"},"assignee":{"login":"octo-claimant"},"assigner":{"login":"claim-token-account"}}]' api 'repos/owner/project/issues/7/events?per_page=100'
   expect_gh '' api repos/owner/project/issues/7/comments --input - 'body=@octo-claimant this issue is assigned to @zara-helper. This run could not prove every assignment on it was made by this action, so no assignment was changed. Comment `/unclaim` (or `/release`) if you are giving up yours.' --silent
   run_claim 1
 }
@@ -1182,7 +1197,7 @@ unassigned_event_drops_from_current() {
 unreadable_event_field_bails() {
   body=/claim
   both_claimed octo-claimant zara-helper
-  expect_gh '[[{"event":"assigned","actor":{"login":"octo-claimant","type":"User"},"assignee":{"login":"octo-claimant"},"assigner":{"login":"claim-token-account"}},{"id":900,"event":"assigned","actor":{"login":"zara-helper","type":"User"},"assignee":{"login":"zara-helper"},"assigner":{"login":"claim-token-account"}}]]' api --paginate --slurp 'repos/owner/project/issues/7/events?per_page=100'
+  expect_gh '[{"event":"assigned","actor":{"login":"octo-claimant","type":"User"},"assignee":{"login":"octo-claimant"},"assigner":{"login":"claim-token-account"}},{"id":900,"event":"assigned","actor":{"login":"zara-helper","type":"User"},"assignee":{"login":"zara-helper"},"assigner":{"login":"claim-token-account"}}]' api 'repos/owner/project/issues/7/events?per_page=100'
   expect_gh '' api repos/owner/project/issues/7/comments --input - 'body=@octo-claimant this issue is assigned to @zara-helper. This run could not prove every assignment on it was made by this action, so no assignment was changed. Comment `/unclaim` (or `/release`) if you are giving up yours.' --silent
   run_claim 1
 }
@@ -1195,7 +1210,7 @@ unreadable_event_field_bails() {
 contested_unrelated_events_ignored() {
   body=/claim
   both_claimed octo-claimant zara-helper
-  expect_gh '[[{"id":50,"event":"assigned","actor":{"login":"ghost-account"},"assignee":null},{"id":60,"event":"assigned","actor":{"login":"someone-else","type":"User"},"assignee":{"login":"someone-else"},"assigner":{"login":"claim-token-account"}},{"id":800,"event":"assigned","actor":{"login":"octo-claimant","type":"User"},"assignee":{"login":"octo-claimant"},"assigner":{"login":"claim-token-account"}},{"id":900,"event":"assigned","actor":{"login":"zara-helper","type":"User"},"assignee":{"login":"zara-helper"},"assigner":{"login":"claim-token-account"}}]]' api --paginate --slurp 'repos/owner/project/issues/7/events?per_page=100'
+  expect_gh '[{"id":50,"event":"assigned","actor":{"login":"ghost-account"},"assignee":null},{"id":60,"event":"assigned","actor":{"login":"someone-else","type":"User"},"assignee":{"login":"someone-else"},"assigner":{"login":"claim-token-account"}},{"id":800,"event":"assigned","actor":{"login":"octo-claimant","type":"User"},"assignee":{"login":"octo-claimant"},"assigner":{"login":"claim-token-account"}},{"id":900,"event":"assigned","actor":{"login":"zara-helper","type":"User"},"assignee":{"login":"zara-helper"},"assigner":{"login":"claim-token-account"}}]' api 'repos/owner/project/issues/7/events?per_page=100'
   expect_gh '' api -X DELETE repos/owner/project/issues/7/assignees -f 'assignees[]=zara-helper' --silent
   expect_gh '' api repos/owner/project/issues/7/comments --input - 'body=Assigned to @octo-claimant. @zara-helper was assigned at the same time, so that assignment was removed.' --silent
   run_claim 0
@@ -1210,7 +1225,7 @@ contested_claim_loser_removed_before_read() {
   expect_gh '{"state":"open","assignees":[]}' api repos/owner/project/issues/7
   expect_gh '{"state":"open","assignees":[{"login":"octo-claimant"},{"login":"alice"}]}' api -X POST repos/owner/project/issues/7/assignees -f 'assignees[]=octo-claimant'
   expect_gh '{"state":"open","assignees":[{"login":"alice"}]}' api repos/owner/project/issues/7
-  expect_gh '[[{"id":700,"event":"assigned","actor":{"login":"alice","type":"User"},"assignee":{"login":"alice"},"assigner":{"login":"claim-token-account"}},{"id":800,"event":"assigned","actor":{"login":"octo-claimant","type":"User"},"assignee":{"login":"octo-claimant"},"assigner":{"login":"claim-token-account"}},{"id":850,"event":"unassigned","actor":{"login":"octo-claimant","type":"User"},"assignee":{"login":"octo-claimant"},"assigner":{"login":"alice"}}]]' api --paginate --slurp 'repos/owner/project/issues/7/events?per_page=100'
+  expect_gh '[{"id":700,"event":"assigned","actor":{"login":"alice","type":"User"},"assignee":{"login":"alice"},"assigner":{"login":"claim-token-account"}},{"id":800,"event":"assigned","actor":{"login":"octo-claimant","type":"User"},"assignee":{"login":"octo-claimant"},"assigner":{"login":"claim-token-account"}},{"id":850,"event":"unassigned","actor":{"login":"octo-claimant","type":"User"},"assignee":{"login":"octo-claimant"},"assigner":{"login":"alice"}}]' api 'repos/owner/project/issues/7/events?per_page=100'
   expect_gh '' api repos/owner/project/issues/7/comments --input - 'body=You and @alice claimed this issue at the same time, and @alice holds it, so your claim was released.' --silent
   run_claim 0
 }
@@ -1222,7 +1237,7 @@ contested_claim_winner_of_three() {
   expect_gh '{"state":"open","assignees":[]}' api repos/owner/project/issues/7
   expect_gh '{"state":"open","assignees":[{"login":"sana-helper"},{"login":"octo-claimant"},{"login":"zara-helper"}]}' api -X POST repos/owner/project/issues/7/assignees -f 'assignees[]=octo-claimant'
   expect_gh '{"state":"open","assignees":[{"login":"sana-helper"},{"login":"octo-claimant"},{"login":"zara-helper"}]}' api repos/owner/project/issues/7
-  expect_gh '[[{"id":700,"event":"assigned","actor":{"login":"octo-claimant","type":"User"},"assignee":{"login":"octo-claimant"},"assigner":{"login":"claim-token-account"}},{"id":800,"event":"assigned","actor":{"login":"sana-helper","type":"User"},"assignee":{"login":"sana-helper"},"assigner":{"login":"claim-token-account"}},{"id":900,"event":"assigned","actor":{"login":"zara-helper","type":"User"},"assignee":{"login":"zara-helper"},"assigner":{"login":"claim-token-account"}}]]' api --paginate --slurp 'repos/owner/project/issues/7/events?per_page=100'
+  expect_gh '[{"id":700,"event":"assigned","actor":{"login":"octo-claimant","type":"User"},"assignee":{"login":"octo-claimant"},"assigner":{"login":"claim-token-account"}},{"id":800,"event":"assigned","actor":{"login":"sana-helper","type":"User"},"assignee":{"login":"sana-helper"},"assigner":{"login":"claim-token-account"}},{"id":900,"event":"assigned","actor":{"login":"zara-helper","type":"User"},"assignee":{"login":"zara-helper"},"assigner":{"login":"claim-token-account"}}]' api 'repos/owner/project/issues/7/events?per_page=100'
   expect_gh '' api -X DELETE repos/owner/project/issues/7/assignees -f 'assignees[]=sana-helper' --silent
   expect_gh '' api -X DELETE repos/owner/project/issues/7/assignees -f 'assignees[]=zara-helper' --silent
   expect_gh '' api repos/owner/project/issues/7/comments --input - 'body=Assigned to @octo-claimant. @sana-helper, @zara-helper were assigned at the same time, so those assignments were removed.' --silent
@@ -1236,7 +1251,7 @@ contested_claim_loser_among_three() {
   expect_gh '{"state":"open","assignees":[]}' api repos/owner/project/issues/7
   expect_gh '{"state":"open","assignees":[{"login":"sana-helper"},{"login":"octo-claimant"},{"login":"zara-helper"}]}' api -X POST repos/owner/project/issues/7/assignees -f 'assignees[]=octo-claimant'
   expect_gh '{"state":"open","assignees":[{"login":"sana-helper"},{"login":"octo-claimant"},{"login":"zara-helper"}]}' api repos/owner/project/issues/7
-  expect_gh '[[{"id":700,"event":"assigned","actor":{"login":"sana-helper","type":"User"},"assignee":{"login":"sana-helper"},"assigner":{"login":"claim-token-account"}},{"id":800,"event":"assigned","actor":{"login":"zara-helper","type":"User"},"assignee":{"login":"zara-helper"},"assigner":{"login":"claim-token-account"}},{"id":900,"event":"assigned","actor":{"login":"octo-claimant","type":"User"},"assignee":{"login":"octo-claimant"},"assigner":{"login":"claim-token-account"}}]]' api --paginate --slurp 'repos/owner/project/issues/7/events?per_page=100'
+  expect_gh '[{"id":700,"event":"assigned","actor":{"login":"sana-helper","type":"User"},"assignee":{"login":"sana-helper"},"assigner":{"login":"claim-token-account"}},{"id":800,"event":"assigned","actor":{"login":"zara-helper","type":"User"},"assignee":{"login":"zara-helper"},"assigner":{"login":"claim-token-account"}},{"id":900,"event":"assigned","actor":{"login":"octo-claimant","type":"User"},"assignee":{"login":"octo-claimant"},"assigner":{"login":"claim-token-account"}}]' api 'repos/owner/project/issues/7/events?per_page=100'
   expect_gh '' api -X DELETE repos/owner/project/issues/7/assignees -f 'assignees[]=zara-helper' --silent
   expect_gh '' api -X DELETE repos/owner/project/issues/7/assignees -f 'assignees[]=octo-claimant' --silent
   expect_gh '' api repos/owner/project/issues/7/comments --input - 'body=You and @sana-helper claimed this issue at the same time, and @sana-helper holds it, so your claim was released.' --silent
@@ -1253,7 +1268,7 @@ contested_removal_forbidden() {
   expect_gh '{"state":"open","assignees":[]}' api repos/owner/project/issues/7
   expect_gh '{"state":"open","assignees":[{"login":"alice"},{"login":"yuki-dev"}]}' api -X POST repos/owner/project/issues/7/assignees -f 'assignees[]=yuki-dev'
   expect_gh '{"state":"open","assignees":[{"login":"alice"},{"login":"yuki-dev"}]}' api repos/owner/project/issues/7
-  expect_gh '[[{"id":800,"event":"assigned","actor":{"login":"yuki-dev","type":"User"},"assignee":{"login":"yuki-dev"},"assigner":{"login":"claim-token-account"}},{"id":900,"event":"assigned","actor":{"login":"alice","type":"User"},"assignee":{"login":"alice"},"assigner":{"login":"claim-token-account"}}]]' api --paginate --slurp 'repos/owner/project/issues/7/events?per_page=100'
+  expect_gh '[{"id":800,"event":"assigned","actor":{"login":"yuki-dev","type":"User"},"assignee":{"login":"yuki-dev"},"assigner":{"login":"claim-token-account"}},{"id":900,"event":"assigned","actor":{"login":"alice","type":"User"},"assignee":{"login":"alice"},"assigner":{"login":"claim-token-account"}}]' api 'repos/owner/project/issues/7/events?per_page=100'
   expect_gh_failure 1 'gh: Resource not accessible by integration (HTTP 403)' \
     api -X DELETE repos/owner/project/issues/7/assignees -f 'assignees[]=alice' --silent
   run_claim 1
@@ -1272,31 +1287,17 @@ no_assignees_left_after_peer_removals() {
 }
 
 # A response the script cannot read at all aborts it, rather than settling an
-# order it guessed at. Three shapes, three cases: the slurped payload is not an
-# array of pages, a page is not an array, and an entry is not an event object.
-malformed_events_pages() {
+# order it guessed at: a page that is not an array, and an entry that is not an
+# event object.
+unreadable_events() {
   body=/claim
-  expected_error='issue events must be an array of pages'
+  expected_error=$2
   both_claimed octo-claimant zara-helper
-  expect_gh '{"state":"open"}' api --paginate --slurp 'repos/owner/project/issues/7/events?per_page=100'
+  expect_gh "$1" api 'repos/owner/project/issues/7/events?per_page=100'
   run_claim 1
 }
-
-malformed_events_page() {
-  body=/claim
-  expected_error='issue events must be an array of pages'
-  both_claimed octo-claimant zara-helper
-  expect_gh '[{"id":800,"event":"assigned","actor":{"login":"octo-claimant","type":"User"},"assignee":{"login":"octo-claimant"},"assigner":{"login":"claim-token-account"}}]' api --paginate --slurp 'repos/owner/project/issues/7/events?per_page=100'
-  run_claim 1
-}
-
-malformed_events_object() {
-  body=/claim
-  expected_error='issue events must contain event objects'
-  both_claimed octo-claimant zara-helper
-  expect_gh '[["not an event"]]' api --paginate --slurp 'repos/owner/project/issues/7/events?per_page=100'
-  run_claim 1
-}
+malformed_events_page() { unreadable_events '{"state":"open"}' 'issue events must be an array of pages'; }
+malformed_events_object() { unreadable_events '["not an event"]' 'issue events must contain event objects'; }
 
 claim_accepted_elsewhere() {
   body=/claim
@@ -2069,7 +2070,7 @@ contested_integration_still_settles() {
   body=/claim
   installation_token
   both_claimed octo-claimant zara-helper
-  expect_gh '[[{"id":700,"event":"assigned","actor":{"login":"octo-claimant","type":"User"},"assignee":{"login":"octo-claimant"},"assigner":{"login":"github-actions[bot]","type":"Bot"}},{"id":800,"event":"assigned","actor":{"login":"zara-helper","type":"User"},"assignee":{"login":"zara-helper"},"assigner":{"login":"github-actions[bot]","type":"Bot"}}]]' api --paginate --slurp 'repos/owner/project/issues/7/events?per_page=100'
+  expect_gh '[{"id":700,"event":"assigned","actor":{"login":"octo-claimant","type":"User"},"assignee":{"login":"octo-claimant"},"assigner":{"login":"github-actions[bot]","type":"Bot"}},{"id":800,"event":"assigned","actor":{"login":"zara-helper","type":"User"},"assignee":{"login":"zara-helper"},"assigner":{"login":"github-actions[bot]","type":"Bot"}}]' api 'repos/owner/project/issues/7/events?per_page=100'
   expect_gh '' api -X DELETE repos/owner/project/issues/7/assignees -f 'assignees[]=zara-helper' --silent
   expect_gh '' api repos/owner/project/issues/7/comments --input - 'body=Assigned to @octo-claimant. @zara-helper was assigned at the same time, so that assignment was removed.' --silent
   run_claim 0
@@ -2188,33 +2189,41 @@ read_transport_status() {
   run_claim 42
 }
 
-# Each RETRIED line is gh 2.98.0's whole stderr for one failure staged on a
-# local server. An error answer whose JSON does not parse names no status.
+# Each row is the answer's HTTP status and gh 2.98.0's whole stderr for one
+# failure staged on a local server. A 0 is a request that got no answer.
 failure_renderings_classified() {
   PYTHONPATH=$ROOT python3 -B - "$ROOT/.github/workflows/claim.yml" <<'PY'
 import re
 import sys
 import claim
 
-RETRIED = '''gh: HTTP 502
-gh: HTTP 429
-unexpected end of JSON input
-invalid character '<' looking for beginning of value
-json: cannot unmarshal string into Go value of type struct { Message string; Errors json.RawMessage }
-unexpected EOF
-read tcp 127.0.0.1:42266->127.0.0.1:34391: read: connection reset by peer
-stream error: stream ID 1; INTERNAL_ERROR; received from peer
-http2: Transport received GOAWAY from server ErrCode:INTERNAL_ERROR
-connection error: PROTOCOL_ERROR
-local error: tls: bad record MAC
-gh: Origin Down (HTTP 520)
-Get "http://api.github.localhost/user": proxyconnect tcp: dial tcp 127.0.0.1:9: connect: connection refused'''
-DECISIVE = '''gh: HTTP 403
-gh: nope (Validation Failed)
-gh: HTTP 500 is not a login'''
-late, quoted = 'warning: x\nGet "https://a/b": dial tcp: i/o timeout', "gh: Rejected:\ninvalid character in login"
-wrong = [line for line in [*RETRIED.splitlines(), late] if not claim.transient_failure(line + "\n")]
-wrong += [line for line in [*DECISIVE.splitlines(), quoted] if claim.transient_failure(line + "\n")]
+RETRIED = '''502 gh: HTTP 502
+500 gh: Server Error
+429 gh: HTTP 429
+502 unexpected end of JSON input
+403 invalid character '<' looking for beginning of value
+200 unexpected EOF
+200 malformed chunked encoding
+403 invalid byte in chunk length
+200 read tcp 127.0.0.1:42266->127.0.0.1:34391: read: connection reset by peer
+200 stream error: stream ID 1; INTERNAL_ERROR; received from peer
+520 gh: Origin Down (HTTP 520)
+0 Get "http://api.github.localhost/user": proxyconnect tcp: dial tcp 127.0.0.1:9: connect: connection refused
+0 warning: x\\nGet "https://a/b": dial tcp: i/o timeout'''
+DECISIVE = '''403 gh: HTTP 403
+422 gh: nope
+422 gh: HTTP 500 is not a login
+422 gh: Rejected:\\ninvalid character in login
+404 warning: x\\ngh: Not Found (HTTP 404)'''
+
+
+def transient(row):
+    status, _, error = row.replace("\\n", "\n").partition(" ")
+    return claim.transient_failure(f"HTTP/2.0 {status} X" if status != "0" else "", error + "\n")
+
+
+wrong = [row for row in RETRIED.splitlines() if not transient(row)]
+wrong += [row for row in DECISIVE.splitlines() if transient(row)]
 assert not wrong, f"misclassified: {wrong}"
 with open(sys.argv[1], encoding="utf-8") as workflow:
     job = 60 * int(re.search(r"timeout-minutes: (\d+)", workflow.read())[1])
@@ -2363,11 +2372,17 @@ missing_url_scheme_is_final() { final_snapshot_failure 'Get "a/b": x'; }
 rate_limit_429_retried() { retry_snapshot 'gh: You have exceeded a secondary rate limit and have been temporarily blocked from content creation. Please retry your request again later. (HTTP 429)'; }
 
 status_500_retried() { retry_snapshot 'gh: Server Error (HTTP 500)'; }
+status_500_unmarked_retried() { retry_snapshot 'gh: Server Error' 500; }
+corrupt_chunk_retried() { retry_snapshot 'malformed chunked encoding' 200; }
+# The stub refuses a gh whose debug output is on.
+debug_output_kept_off() { export GH_DEBUG=api DEBUG=1; status_500_retried; }
 
+# $1 is gh's stderr for the first answer; $2 is its status when $1 names none.
 retry_snapshot() {
   local result=0
   body=/claim
   expect_gh_failure 1 "$1" api repos/owner/project/issues/7
+  [[ $# -lt 2 ]] || printf 'HTTP/2.0 %s X' "$2" > "$GH_CASE/response.1.head"
   expect_gh '{"state":"open","assignees":[{"login":"alice"},{"login":"bob"}]}' api repos/owner/project/issues/7
   # Backticks here are Markdown in the expected comment, not shell substitutions.
   # shellcheck disable=SC2016
@@ -3305,7 +3320,7 @@ cases=(
   missing_state null_state nonstring_state
   unreachable_api_reported_in_its_own_terms
   unknown_state malformed_confirm malformed_post_response
-  post_response_without_assignees malformed_events_pages malformed_events_page
+  post_response_without_assignees malformed_events_page
   malformed_events_object
   no_assignees_left_after_peer_removals
   # The transport: gh's refusals, and a failure to reach it at all.
@@ -3333,6 +3348,7 @@ cases=(
   snapshot_503_retried snapshot_503_exhausts
   transport_error_retried rate_limit_429_retried
   status_500_retried transport_get_error_retried
+  status_500_unmarked_retried corrupt_chunk_retried debug_output_kept_off events_read_page_by_page
   dns_error_retried refused_connection_retried connect_timeout_retried connection_reset_retried
   connection_message_with_status_is_final status_405_is_final status_451_is_final four_digit_status_is_final
   embedded_method_is_final missing_method_is_final split_url_is_final empty_host_is_final
