@@ -57,7 +57,7 @@ def transient_failure(head, stderr_text):
 
 def _gh_call(argv, stdin=None):
     # `head` is the status line and headers, if any; probe.stdout keeps the body.
-    # OSError (no gh to execute) propagates: that is not a GitHub hiccup.
+    # OSError (no gh to execute) propagates.
     attempts = 0
     while True:
         attempts += 1
