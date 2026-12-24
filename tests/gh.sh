@@ -94,8 +94,8 @@ answer() {
     printf '%s\n\n' "$(cat "$1.head")"
   elif [[ ! -f $1.status ]]; then
     printf 'HTTP/2.0 200 OK\n\n'
-  elif [[ $(cat "$1.stderr" 2> /dev/null) =~ \(HTTP\ ([0-9]{3})\) ]]; then
-    printf 'HTTP/2.0 %s \n\n' "${BASH_REMATCH[1]}"
+  elif [[ -f $1.stderr ]]; then
+    sed -n '/(HTTP [0-9][0-9][0-9])/{s/.*(HTTP \([0-9]*\)).*/HTTP\/2.0 \1 X/;G;p;}' "$1.stderr"
   fi
   [[ ! -f $2 ]] || cat "$2"
   [[ ! -f $1.stderr ]] || cat "$1.stderr" >&2
