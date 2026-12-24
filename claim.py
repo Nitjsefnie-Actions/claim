@@ -46,17 +46,17 @@ def transient_failure(head, stderr_text):
     status = re.match(r"HTTP/\S+ (\d{3})", head)
     if status:
         # gh 2.98.0 writes a `gh: ` line for every error answer it can read. Without one the body
-        # was cut off, corrupted, or not the JSON it claims (so a 4xx sent that way is retried too).
+        # was cut off, corrupted or not the JSON it claims, whatever the status.
         return status[1] == "429" or status[1][0] == "5" or not re.search("(?m)^gh: ", stderr_text)
     # No answer: only Go's url.Error rendering (`METHOD "url": cause`) or gh's shorter DNS
-    # diagnostic count, with or without a `gh: ` prefix. Everything else is decisive: gh's exit-4
-    # advice, any other shape (the stub's exit-42 `gh: transport unavailable`).
+    # diagnostic count, with or without a `gh: ` prefix. Everything else is decisive, such as gh's
+    # exit-4 advice.
     return re.search(r'(?m)^(?:gh: )?(?:[A-Za-z]+ "https?://[^"\n]+": |error connecting to \S+)',
                      stderr_text) is not None
 
 
 def _gh_call(argv, stdin=None):
-    # `head` is the answer's status line and headers, "" without one; probe.stdout keeps the body.
+    # `head` is the status line and headers, if any; probe.stdout keeps the body.
     # OSError (no gh to execute) propagates: that is not a GitHub hiccup.
     attempts = 0
     while True:
@@ -269,7 +269,7 @@ def release_reply(expired, actor):
 
 
 def event_pages(endpoint):
-    # One call per page: GH_TIMEOUT bounds a page, never the whole read, and a retry repeats one.
+    # One call per page, so GH_TIMEOUT bounds a page and a retry repeats only that page.
     page = f"{endpoint}/events?per_page=100"
     while page:
         head, body = gh_answer(page)

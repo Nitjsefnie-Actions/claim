@@ -110,38 +110,23 @@ answer() {
 # any other call.
 #
 # The BODY comes from the case's identity.response, else from the suite-wide
-# default GH_IDENTITY. The STATUS and STDERR are the case's alone to state: they
-# are read from identity.response.status and identity.response.stderr in the
-# case directory, whichever of the two body paths won, so a case can say what
-# the answer looked like without having to write a body for it.
+# default GH_IDENTITY. The companions `answer` reads are the case's alone to
+# state, beside identity.response whichever body won; one beside GH_IDENTITY is
+# not read.
 #
-# A companion anywhere else is not read: a case pointing GH_IDENTITY at a body
-# carrying its own .status or .stderr gets a bare exit 0. No case uses that, and
-# keeping it would be a branch no case pins.
-#
-# A status with no body is a probe that failed and wrote nothing to stdout, so
-# stdout is empty here and the exit status is the one stated. A stderr with no
-# status beside it is NOT that shape: the stub exits 0, claim.py reads the empty
-# stdout as a 200 it cannot parse, and the run reports a parse error instead of
-# the identity refusal — not a shape gh produces, so state a status whenever you
-# state a stderr. With no body and no status and no stderr there is no answer at
-# all, and like the sequence path below the stub fails loudly instead of
-# inventing one.
+# A status with no body is a probe that failed and wrote nothing to stdout. A
+# stderr with no status is NOT that shape: the stub exits 0 and the run reports
+# a parse error, so state a status whenever you state a stderr. With none of the
+# three there is no answer at all, and like the sequence path below the stub
+# fails loudly instead of inventing one.
 #
 # The identity lookup can also be answered from a SEQUENCE, the way the
-# ordinary sequence below answers later calls: when identity.response.1 exists
-# in the case directory, call N is answered from identity.response.N (with
-# .stderr and .status companions read beside it, the same companions the
-# static shape reads) counted in the case's identity-sequence file, which the
-# runner seeds at 0 beside `sequence`. This is what lets a case state one
-# answer for a first attempt and a different one for the retry that follows
-# it — the shape the transient-failure cases need. Every identity call is
-# still recorded above like any other call, so a case can pin the raw call
-# set exactly as elsewhere. No existing case names identity.response.1, so
-# the static shape is the only one they ever take. A call that runs past the
-# answers the case wrote — and an answer with neither body nor companion —
-# fails loudly with exit 91, exactly like the ordinary sequence: the stub
-# invents no answer.
+# ordinary sequence below answers later calls: when identity.response.1 exists,
+# call N is answered from identity.response.N and its companions, counted in the
+# identity-sequence file, which the runner seeds at 0 beside `sequence`. This
+# lets a case state one answer for a first attempt and another for the retry.
+# A call past the answers the case wrote fails with exit 91, exactly like the
+# ordinary sequence.
 if [[ ${recorded[*]} == "api user" ]]; then
   if [[ -f $GH_CASE/identity.response.1 ]]; then
     identity_ordinal=$(cat "$GH_CASE/identity-sequence")
