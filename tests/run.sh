@@ -2332,7 +2332,7 @@ said = claim._gh_call(["sh", "-c", "printenv GH_DEBUG DEBUG >&2"])[0].stderr
 assert said == "api\n1\n", said'
 }
 
-# gh 2.98.0's stderr under GH_DEBUG=api, measured: its log, with $1 for the bodies, then its message $2.
+# gh 2.98.0's stderr under GH_DEBUG=api, shortened: its log, with $1 for the bodies, then its message $2.
 debug_log() { printf '* Request to https://api.github.com/user\n\n%s\n* Request took 1.5ms\n%s' "$1" "$2"; }
 
 debug_cut_off_html_404_retried() { retry_snapshot "$(debug_log '* cannot read body: unexpected EOF' 'gh: HTTP 404')" 404; }
