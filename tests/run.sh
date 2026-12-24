@@ -2324,8 +2324,49 @@ rate_limit_429_retried() { retry_snapshot 'gh: You have exceeded a secondary rat
 status_500_retried() { retry_snapshot 'gh: Server Error (HTTP 500)'; }
 status_500_unmarked_retried() { retry_snapshot 'gh: Server Error' 500; }
 corrupt_chunk_retried() { retry_snapshot 'malformed chunked encoding' 200; }
-# The stub refuses a gh whose debug output is on.
-debug_output_kept_off() { export GH_DEBUG=api DEBUG=1; status_500_retried; }
+
+debug_variables_reach_gh() {
+  GH_DEBUG=api DEBUG=1 PYTHONPATH=$ROOT python3 -B -c '
+import claim
+said = claim._gh_call(["sh", "-c", "printenv GH_DEBUG DEBUG >&2"])[0].stderr
+assert said == "api\n1\n", said'
+}
+
+# gh 2.98.0's stderr under GH_DEBUG=api, measured: its log, with $1 for the bodies, then its message $2.
+debug_log() { printf '* Request to https://api.github.com/user\n\n%s\n* Request took 1.5ms\n%s' "$1" "$2"; }
+
+debug_cut_off_html_404_retried() { retry_snapshot "$(debug_log '* cannot read body: unexpected EOF' 'gh: HTTP 404')" 404; }
+debug_unreadable_403_retried() { retry_snapshot "$(debug_log 'gh: HTTP 403' "invalid character 'g' looking for beginning of value")" 403; }
+
+# gh exits 0 on this one.
+debug_cut_off_200_exhausts() {
+  body=/claim
+  expected_error=$(debug_log '* cannot read body: unexpected EOF' '')
+  for ordinal in 1 2 3; do
+    expect_gh_failure 0 "$expected_error" api repos/owner/project/issues/7
+    printf 'HTTP/2.0 200 X' > "$GH_CASE/response.$ordinal.head"
+  done
+  expected_error+=$'\ngh api repos/owner/project/issues/7 failed after 3 attempts'
+  run_claim 1
+}
+
+debug_logged_cut_off_line_is_final() { final_snapshot_failure "$(debug_log $'* cannot read body: x\n</html>' 'gh: Not Found (HTTP 404)')"; }
+
+# The reply quotes the commenter, so gh's log of the request holds the text of a deletion.
+debug_logged_deletion_text_is_no_deletion() {
+  body='/claim This issue was deleted (HTTP 410)'
+  # Backticks here are Markdown in the expected comment, not shell substitutions.
+  # shellcheck disable=SC2016
+  local reply='Not a command: `/claim` on line 1: `/claim This issue was deleted (HTTP 410)`. Comment one of `/claim`, `/unclaim` or `/release` on its own, optionally followed by the issue number, for example `/claim 7` or `/claim #7`.'
+  expected_error=$(debug_log "{ \"body\": \"$reply\" }" 'gh: Forbidden (HTTP 403)')
+  expect_gh_failure 1 "$expected_error" api repos/owner/project/issues/7/comments --input - "body=$reply" --silent
+  printf 'HTTP/2.0 403 X' > "$GH_CASE/response.1.head"
+  run_claim 1 "not a command: /claim on line 1: $body"$'\n'
+}
+
+debug_logged_refusal_text_is_no_refusal() {
+  identity_lookup_fails 1 "$(debug_log '{ "x": "Resource not accessible by integration" }' 'gh: Forbidden (HTTP 403)')"
+}
 
 # $1 is gh's stderr for the first answer; $2 is its status when $1 names none.
 retry_snapshot() {
@@ -3298,7 +3339,10 @@ cases=(
   snapshot_503_retried snapshot_503_exhausts
   transport_error_retried rate_limit_429_retried
   status_500_retried transport_get_error_retried
-  status_500_unmarked_retried corrupt_chunk_retried debug_output_kept_off events_read_page_by_page
+  status_500_unmarked_retried corrupt_chunk_retried events_read_page_by_page
+  debug_variables_reach_gh debug_cut_off_html_404_retried debug_unreadable_403_retried
+  debug_cut_off_200_exhausts debug_logged_cut_off_line_is_final
+  debug_logged_deletion_text_is_no_deletion debug_logged_refusal_text_is_no_refusal
   dns_error_retried refused_connection_retried connect_timeout_retried connection_reset_retried
   connection_message_with_status_is_final status_405_is_final status_451_is_final four_digit_status_is_final
   embedded_method_is_final missing_method_is_final split_url_is_final empty_host_is_final

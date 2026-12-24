@@ -34,25 +34,29 @@ GH_ATTEMPTS = 3
 GH_RETRY_WAIT = 2
 GH_TIMEOUT = 30
 
-# gh's debug output is kept off: with GH_DEBUG=api, gh 2.98.0 exits 0 on a body cut off mid-read.
-GH_ENV = {name: value for name, value in os.environ.items() if name not in ("GH_DEBUG", "DEBUG")}
-
 
 class IssueDeletedError(Exception):
     """The issue no longer exists, so there is nothing left to act on."""
 
 
-def transient_failure(head, stderr_text):
+def read_stderr(stderr_text):
+    # GH_DEBUG or DEBUG puts gh's log, bodies included, before its own message, and gh 2.98.0 ends
+    # that log with this line. A body cut off mid-read shows in the log alone: gh can exit 0 on it.
+    log, _, message = stderr_text.rpartition("\n* Request took ")
+    return log.rpartition("\n")[2].startswith("* cannot read body: "), message
+
+
+def transient_failure(head, message):
     status = re.match(r"HTTP/\S+ (\d{3})", head)
     if status:
         # gh 2.98.0 writes a `gh: ` line for every error answer it can read. Without one the body
         # was cut off, corrupted or not the JSON it claims, whatever the status.
-        return status[1] == "429" or status[1][0] == "5" or not re.search("(?m)^gh: ", stderr_text)
+        return status[1] == "429" or status[1][0] == "5" or not re.search("(?m)^gh: ", message)
     # No answer: only Go's url.Error rendering (`METHOD "url": cause`) or gh's shorter DNS
     # diagnostic count, with or without a `gh: ` prefix. Everything else is decisive, such as gh's
     # exit-4 advice.
     return re.search(r'(?m)^(?:gh: )?(?:[A-Za-z]+ "https?://[^"\n]+": |error connecting to \S+)',
-                     stderr_text) is not None
+                     message) is not None
 
 
 def _gh_call(argv, stdin=None):
@@ -63,9 +67,11 @@ def _gh_call(argv, stdin=None):
         attempts += 1
         try:
             probe = subprocess.run([*argv, "--include"], check=False, capture_output=True,
-                                   text=True, input=stdin, timeout=GH_TIMEOUT, env=GH_ENV)
+                                   text=True, input=stdin, timeout=GH_TIMEOUT)
             head, _, probe.stdout = probe.stdout.partition("\n\n")
-            final = probe.returncode == 0 or not transient_failure(head, probe.stderr)
+            cut_off, message = read_stderr(probe.stderr)
+            probe.returncode = probe.returncode or int(cut_off)
+            final = probe.returncode == 0 or not (cut_off or transient_failure(head, message))
         except subprocess.TimeoutExpired:
             # 124 is the exit status timeout(1) gives a command it ended.
             probe = subprocess.CompletedProcess(
@@ -82,10 +88,9 @@ def gh_answer(*args, stdin=None):
     argv = ["gh", "api", *args]
     probe, head, attempts = _gh_call(argv, stdin=stdin)
     if probe.returncode != 0:
-        # Whole stderr, not the first line: it was captured, so this is the only way the run log
-        # gets the reason.
+        # Whole stderr, not the first line: it was captured, so the run log has it only from here.
         sys.stderr.write(probe.stderr)
-        if "This issue was deleted (HTTP 410)" in probe.stderr:
+        if "This issue was deleted (HTTP 410)" in read_stderr(probe.stderr)[1]:
             # A bare 410 does not establish deletion; GitHub's message does.
             raise IssueDeletedError
         if attempts > 1:
@@ -101,25 +106,20 @@ def gh(*args, stdin=None):
 
 
 def own_identity():
-    # None only for the nonzero exit whose stderr carries INSTALLATION_REFUSAL, because the caller
+    # None only for the nonzero exit whose message carries INSTALLATION_REFUSAL, because the caller
     # skips the self-account guard on None. Every other failure raises, a 200 with an unreadable
     # body included.
     probe, _, attempts = _gh_call(["gh", "api", "user"])
     if probe.returncode != 0:
-        if INSTALLATION_REFUSAL in probe.stderr:
+        if INSTALLATION_REFUSAL in read_stderr(probe.stderr)[1]:
             return None
-        # Whole stderr: advice runs to more than one line (an unauthenticated `gh api` prints two,
-        # gh 2.98.0) and the second line names the fix.
-        detail = probe.stderr.strip().splitlines()
+        # Whole stderr: the second line of gh's advice to an unauthenticated caller names the fix.
         # With one attempt the message stays byte-for-byte what the identity table pins.
         retried = "" if attempts == 1 else f", after {attempts} attempts"
-        raise ValueError(
-            "cannot establish which account this token posts as: the /user "
-            "lookup failed for a reason other than the documented "
-            f"installation-token refusal{retried}, and reported: "
-            + ("\n".join(detail) if detail
-               else f"nothing, exit status {probe.returncode}")
-        )
+        raise ValueError("cannot establish which account this token posts as: the /user lookup "
+                         "failed for a reason other than the documented installation-token refusal"
+                         f"{retried}, and reported: "
+                         + (probe.stderr.strip() or f"nothing, exit status {probe.returncode}"))
     identity = json.loads(probe.stdout)
     if not isinstance(identity, dict) or not isinstance(identity.get("login"), str):
         raise ValueError("identity snapshot must contain a login string")
