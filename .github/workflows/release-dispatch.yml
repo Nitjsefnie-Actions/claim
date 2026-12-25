@@ -35,6 +35,8 @@ concurrency:
     ${{ github.event_name == 'workflow_dispatch' &&
         'release-dispatch' || 'release-dispatch-successor' }}
   cancel-in-progress: false
+  # Only the run for the release commit raises VERSION; a later one must not replace it.
+  queue: max
 
 jobs:
   validate:
@@ -183,31 +185,25 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           CLAIM_REPO: ${{ github.repository }}
-          CLAIM_SHA: ${{ github.event.workflow_run.head_sha }}
+          CLAIM_RELEASE_TITLE: ${{ github.event.workflow_run.display_title }}
           CLAIM_SELECTOR_SHA: ${{ github.workflow_sha }}
           CLAIM_RELEASE_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
-        # Nothing to do unless the released commit introduced main's current
-        # VERSION: a later commit's run, or a dev version's, must not move
-        # VERSION again.
+        # Nothing to do unless the release run read the commit that introduced
+        # main's current VERSION. Its title names that commit; its head_sha is
+        # main's tip when it started.
         run: |
-          version="$(timeout -k 5 60 gh api -H 'Accept: application/vnd.github.raw' "repos/$CLAIM_REPO/contents/VERSION?ref=$CLAIM_SHA")"
+          if ! version="$(timeout -k 5 60 gh api -H 'Accept: application/vnd.github.raw' "repos/$CLAIM_REPO/contents/VERSION?ref=refs/heads/main")"; then
+            echo "could not verify main's VERSION — failing closed" >&2
+            exit 1
+          fi
           version="$(echo "$version" | tr -d '[:space:]')"
           if echo "$version" | grep -Eq -- '-([0-9A-Za-z.-]+)$'; then
-            echo "::notice::VERSION is $version — no release in flight; nothing to do"
+            echo "::notice::main VERSION is $version — no release in flight; nothing to do"
             exit 0
           fi
           if ! echo "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
             echo "VERSION is not semver: '$version' (expected X.Y.Z)" >&2
             exit 1
-          fi
-          if ! tip_version="$(timeout -k 5 60 gh api -H 'Accept: application/vnd.github.raw' "repos/$CLAIM_REPO/contents/VERSION?ref=refs/heads/main")"; then
-            echo "could not verify main's VERSION — failing closed" >&2
-            exit 1
-          fi
-          tip_version="$(echo "$tip_version" | tr -d '[:space:]')"
-          if echo "$tip_version" | grep -Eq -- '-([0-9A-Za-z.-]+)$'; then
-            echo "::notice::main VERSION is $tip_version — no release in flight; nothing to do"
-            exit 0
           fi
           if ! candidates="$(timeout -k 5 60 gh api "repos/$CLAIM_REPO/commits?path=VERSION&per_page=30" --jq '.[].sha')"; then
             echo "could not verify the VERSION commit list — failing closed" >&2
@@ -221,7 +217,7 @@ jobs:
               exit 1
             fi
             candidate_version="$(echo "$candidate_version" | tr -d '[:space:]')"
-            if [ "$candidate_version" = "$tip_version" ]; then
+            if [ "$candidate_version" = "$version" ]; then
               introducer="$candidate"
               break
             fi
@@ -230,8 +226,8 @@ jobs:
             echo "could not verify the VERSION introducer within 30 commits — failing closed" >&2
             exit 1
           fi
-          if [ "$CLAIM_SHA" != "$introducer" ]; then
-            echo "::notice::Another commit introduced main's VERSION $tip_version — nothing to do for this run"
+          if [ "$CLAIM_RELEASE_TITLE" != "release $introducer" ]; then
+            echo "::notice::Another commit introduced main's VERSION $version — nothing to do for this run"
             exit 0
           fi
           if [ "$CLAIM_RELEASE_CONCLUSION" != 'success' ]; then

@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
 """The release model: its scripts' decisions, and the workflows wired to them."""
-import contextlib
 import importlib.util
-import io
 import itertools
 import json
 import os
@@ -142,12 +140,7 @@ assert [line.split("\t")[2] for line in rows] == ["dispatch gate"], rows
 assert dispatch.decide("3.1.0", False, False).ok
 assert not dispatch.decide("3.1.0", True, False).ok
 assert not dispatch.decide("3.1.0", False, True).ok
-assert not dispatch.decide("3.1", False, False).ok
-assert not dispatch.decide("v3.1.0", False, False).ok
-out = io.StringIO()
-with contextlib.redirect_stdout(out):
-    assert dispatch.main(["successor", "3.1.0"]) == 0
-assert out.getvalue() == "3.1.1-dev\n", out.getvalue()
+assert not any(dispatch.decide(bad, False, False).ok for bad in ("3.1", "v3.1.0", "3.1.0-dev"))
 
 
 # The tree version must name nothing published.
@@ -156,7 +149,6 @@ assert not guard.decide("3.1.0-dev", True).ok
 assert not guard.decide("3.1.0", True).ok
 assert guard.decide("3.1.0", False).ok
 assert not guard.decide("v3.1.0-dev", False).ok
-assert not dispatch.decide("3.1.0-dev", False, False).ok
 
 
 version = read("VERSION").strip()
@@ -184,15 +176,15 @@ def holds(condition, facts):
     return any(all(map(compare, arm.split(" && "))) for arm in arms)
 
 
-def step(name):
+def step(name, within=lines):
     block = list(itertools.takewhile(lambda line: not line.startswith("      - "),
-                                     lines[lines.index(f"      - name: {name}") + 1:]))
+                                     within[within.index(f"      - name: {name}") + 1:]))
     script = block[block.index("        run: |") + 1:]
     return (next((line[12:] for line in block if line.startswith("        if: ")), None),
             "".join(line[10:] + "\n" for line in script if not line or line.startswith(" " * 10)))
 
 
-def execute(name, answers=(), **given):
+def execute(name, answers=(), within=lines, **given):
     # `answers` is (substring, output, status); any gh call they miss fails.
     with tempfile.TemporaryDirectory() as cell:
         arms = ""
@@ -207,10 +199,10 @@ def execute(name, answers=(), **given):
             Path(cell, stub).chmod(0o755)
         shutil.copy(root / ".github/scripts/retry.sh", cell)
         finished = subprocess.run(("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c",
-                                   step(name)[1]), cwd=cell, capture_output=True, text=True, env={
+                                   step(name, within)[1]), cwd=cell, capture_output=True, env={
             **os.environ, "PATH": f"{cell}{os.pathsep}{os.environ['PATH']}",
             "RUNNER_TEMP": cell, "GITHUB_OUTPUT": f"{cell}/out", "CLAIM_REPO": "o/r",
-            "CLAIM_SHA": SHA, "CLAIM_TAG": "v9.9.9", **given}, check=False, timeout=60)
+            "CLAIM_SHA": SHA, "CLAIM_TAG": "v9.9.9", **given}, text=True, check=False, timeout=60)
         written = Path(cell, "out")
         return (finished.returncode, finished.stdout + finished.stderr,
                 written.read_text() if written.exists() else "")
@@ -259,31 +251,39 @@ for rows, expected, said in (
         CLAIM_SELF_WORKFLOW_REF="o/r/.github/workflows/release.yml@refs/heads/main",
         CLAIM_RELEASE_WAIT_SECONDS="2")
     assert code == expected and all(part in printed for part in said), (rows, printed)
-assert release.count("releases/tags/$CLAIM_TAG") == 2
-assert release.count("HTTP 404") == 3
+assert (release.count("releases/tags/$CLAIM_TAG"), release.count("HTTP 404")) == (2, 3)
 
 dispatched = read(".github/workflows/release-dispatch.yml")
-for job in ("validate", "bump", "decide", "successor"):
-    exactly_one(dispatched, f"\n  {job}:\n", "release-dispatch.yml")
-for line in ("workflows: [release]",
-             "chore(version): Release $CLAIM_VERSION",
-             "chore(version): Raise VERSION to $CLAIM_SUCCESSOR",
+for line in ("\n  validate:\n", "\n  bump:\n", "\n  decide:\n", "\n  successor:\n", "queue: max",
+             "workflows: [release]", "chore(version): Release $CLAIM_VERSION",
+             "chore(version): Raise VERSION to $CLAIM_SUCCESSOR", "expected released",
              "needs.decide.result == 'success'",
-             "VERSION?ref=refs/heads/main",
-             "commits?path=VERSION&per_page=30",
-             "Another commit introduced main's VERSION",
-             "expected released",
-             "the release run concluded $CLAIM_RELEASE_CONCLUSION",
-             "if [ \"$CLAIM_RELEASE_CONCLUSION\" != 'success' ]; then",
-             "if [ \"$CLAIM_SHA\" != \"$introducer\" ]; then"):
+             "CLAIM_RELEASE_TITLE: ${{ github.event.workflow_run.display_title }}"):
     exactly_one(dispatched, line, "release-dispatch.yml")
-assert dispatched.count("did not happen") == 2
 assert dispatched.count("environment: main-push") == 2
 
+# SHA is the release commit and main's tip; OTHER's release run started while SHA was the tip.
+title = next(line[10:] for line in lines if line.startswith("run-name: "))
+source, = {line[21:] for line in lines if line.startswith("          CLAIM_SHA: ")}
+for main, commit, ended, tag, note, expected, said in (
+        ("9.9.9", OTHER, "success", 1, 1, 0, "Another commit introduced"),
+        ("9.9.9", OTHER, "skipped", 1, 1, 0, "Another commit introduced"),
+        ("9.9.9", SHA, "skipped", 1, 1, 1, "the release run concluded skipped"),
+        ("9.9.9", SHA, "success", 1, 0, 1, "the release for v9.9.9 did not happen"),
+        ("9.9.9", SHA, "success", 0, 1, 1, "the release for v9.9.9 did not happen"),
+        ("9.9.9", SHA, "success", 0, 0, 0, "version=9.9.9\nsuccessor=9.9.10-dev\n"),
+        ("9.9.10-dev", SHA, "success", 0, 0, 0, "no release in flight")):
+    code, printed, out = execute("Verify the release and decide its successor", [
+        (f"release_dispatch.py?ref={OTHER}", read("scripts/ci/release_dispatch.py"), 0),
+        ("VERSION?ref=refs/heads/main", main, 0), (f"VERSION?ref={SHA}", "9.9.9", 0),
+        ("commits?path=VERSION", SHA, 0), (TAG, "HTTP 404", tag), (NOTE, "HTTP 404", note)],
+        dispatched.splitlines(), CLAIM_RELEASE_TITLE=title.replace(source, commit),
+        CLAIM_RELEASE_CONCLUSION=ended, CLAIM_SELECTOR_SHA=OTHER)
+    assert code == expected and said in (out or printed), (commit, ended, printed, out)
+
 tests = read(".github/workflows/tests.yml")
-for line in ("scripts/ci/version_guard.py decide", 'core="${version%%-*}"',
-             'git/ref/tags/v$core', "HTTP 404",
-             "could not verify the tag probe for v$core — failing closed"):
+for line in ("scripts/ci/version_guard.py decide", 'core="${version%%-*}"', "HTTP 404",
+             'git/ref/tags/v$core', "could not verify the tag probe for v$core — failing closed"):
     exactly_one(tests, line, "tests.yml")
 
 # No workflow runs gitleaks itself: the scan is the secret-scan action.
