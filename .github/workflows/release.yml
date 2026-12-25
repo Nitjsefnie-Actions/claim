@@ -1,4 +1,6 @@
 name: release
+# release-dispatch.yml reads the commit from this title: a skipped run has no outputs to read.
+run-name: release ${{ inputs.sha || github.event.workflow_run.head_sha || github.sha }}
 
 # A tag outlives a mistake, so this waits for the gates on the commit before
 # creating one. A `-dev` VERSION is skipped: a release is that suffix being
