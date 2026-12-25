@@ -59,7 +59,7 @@ jobs:
       issues: write
       pull-requests: write
     steps:
-      - uses: Nitjsefnie-Actions/claim@a1d9e1bf38c1edfe13f3a440d6ba2c567e02f727 # v3.0.6
+      - uses: Nitjsefnie-Actions/claim@ff2d5ede7ad205dead7742bcee9b991423fead14 # v3.0.7
         with:
           max-claims: 'read=2, triage=4, write=6, maintain=10, admin=-1'
           expire: '7'
