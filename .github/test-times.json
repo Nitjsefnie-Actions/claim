@@ -4,7 +4,8 @@
     "macos-latest-py3.15": {
       "tests/test_run.py": [
         445.4,
-        324.03
+        324.03,
+        494.32
       ]
     },
     "ubuntu-latest-py3.14": {
