@@ -115,7 +115,8 @@ commits without starting a second scan for every push.
 
 The local commit check allows `fix(claim)` because `claim` names both the
 script and a workflow. The shared commit-scopes action would reject that
-subject. The check stays in the existing job so it shares the fresh base.
+subject. The check stays in the existing job, since a new job would be a
+new required status context.
 
 The audit includes the root requirements and the tool locks under
 `.github/workflows/`. Retrying the whole install covers transient errors
@@ -263,6 +264,11 @@ The shared release-dispatch action tags an already tested head. Here the
 dispatch first writes `VERSION`, so the release waits for checks on that
 new commit. Starting from a tag push would create the tag before those
 checks passed.
+
+`release.yml` is one job with a `sha` input, not separate build and
+publish jobs with a `replace` input: a release here attaches no files, so
+there is nothing to build or replace, and `sha` lets a dispatch name the
+commit to release.
 
 It never edits `VERSION` itself. Whether the next release is a patch, a minor
 or a major is a judgement about what changed, and a workflow that guessed it
