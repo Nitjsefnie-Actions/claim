@@ -43,6 +43,14 @@ updates:
     commit-message:
       prefix: ci
       include: scope
+    groups:
+      pip:
+        patterns:
+          - "*"
+      pip-security:
+        applies-to: security-updates
+        patterns:
+          - "*"
   - package-ecosystem: pip
     directory: /
     schedule:
@@ -55,6 +63,14 @@ updates:
     commit-message:
       prefix: build
       include: scope
+    groups:
+      pip:
+        patterns:
+          - "*"
+      pip-security:
+        applies-to: security-updates
+        patterns:
+          - "*"
     # A bump the pinned pylint's bounds refuse fails every job installing
     # requirements-lint.txt: mccabe<0.8, isort<10. Re-derive after a pylint
     # bump. `update-types` binds version
