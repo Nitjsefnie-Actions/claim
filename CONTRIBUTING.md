@@ -120,9 +120,12 @@ new required status context.
 
 The audit includes the root requirements and the tool locks under
 `.github/workflows/`. Retrying the whole install covers transient errors
-such as HTTP 504 that pip's retry list misses. The actionlint job uses
-the shared download and retry scripts, verifies the tarball checksum and
-runs zizmor once so a finding fails the job immediately.
+such as HTTP 504 that pip's retry list misses.
+
+The actionlint job uses the shared download and retry scripts and
+verifies the tarball checksum. A zizmor audit error (exit 1), such as a
+failed GitHub API call, gets up to three attempts with waits of 15 and
+30 seconds. Findings (exits 11–14) and other errors fail immediately.
 
 ## House style
 
