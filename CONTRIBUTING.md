@@ -107,6 +107,22 @@ A pull request that lowers a floor in its own thresholds file is still
 gated by its base's. Raise coverage by writing tests; never edit a floor to
 fit a result.
 
+## CI conventions
+
+The required checks in `tests.yml` include a full-history secret scan on
+pull requests and pushes to main. The separate daily scan covers skipped
+commits without starting a second scan for every push.
+
+The local commit check allows `fix(claim)` because `claim` names both the
+script and a workflow. The shared commit-scopes action would reject that
+subject. The check stays in the existing job so it shares the fresh base.
+
+The audit includes the root requirements and the tool locks under
+`.github/workflows/`. Retrying the whole install covers transient errors
+such as HTTP 504 that pip's retry list misses. The actionlint job uses
+the shared download and retry scripts, verifies the tarball checksum and
+runs zizmor once so a finding fails the job immediately.
+
 ## House style
 
 - **Comments explain why, not what.** The checks in `claim.py` defend against
@@ -242,6 +258,11 @@ dropped: `.github/workflows/release.yml` waits for the contexts the branch
 rules require on the pushed commit, then tags `v<VERSION>` and publishes the
 release with generated notes. Consumers pin the action by commit SHA — the
 release's target commit — so the tag names what they already use.
+
+The shared release-dispatch action tags an already tested head. Here the
+dispatch first writes `VERSION`, so the release waits for checks on that
+new commit. Starting from a tag push would create the tag before those
+checks passed.
 
 It never edits `VERSION` itself. Whether the next release is a patch, a minor
 or a major is a judgement about what changed, and a workflow that guessed it
