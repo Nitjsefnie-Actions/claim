@@ -118,12 +118,16 @@ script and a workflow. The shared commit-scopes action would reject that
 subject. The check stays in the existing job, since a new job would be a
 new required status context.
 
-The audit includes the root requirements and the tool locks under
-`.github/workflows/`. Retrying the whole install covers transient errors
+The audit covers the requirements files at the root and under
+`.github/workflows/`. The pip-audit manifest pins the tool but lets its
+dependencies resolve afresh. Retrying the whole install covers errors
 such as HTTP 504 that pip's retry list misses.
 
-The actionlint job uses the shared download and retry scripts and
-verifies the tarball checksum. A zizmor audit error (exit 1), such as a
+The actionlint job keeps curl's timeouts in `download.sh`, verifies the
+archive checksum and uses the same install backoff as the test job via
+`retry.sh`. The shared `.github/workflows/requirements.txt` lets the
+test job extract Ruff with its hashes from the same file.
+A zizmor audit error (exit 1), such as a
 failed GitHub API call, gets up to three attempts with waits of 15 and
 30 seconds. Findings (exits 11–14) and other errors fail immediately.
 
