@@ -124,12 +124,23 @@ dependencies resolve afresh. Retrying the whole install covers errors
 such as HTTP 504 that pip's retry list misses.
 
 The actionlint job keeps curl's timeouts in `download.sh`, verifies the
-archive checksum and uses the same install backoff as the test job via
-`retry.sh`. The shared `.github/workflows/requirements.txt` lets the
-test job extract Ruff with its hashes from the same file.
-A zizmor audit error (exit 1), such as a
-failed GitHub API call, gets up to three attempts with waits of 15 and
-30 seconds. Findings (exits 11–14) and other errors fail immediately.
+archive checksum and uses the same install backoff as the `suites` job of
+`tests.yml` via `retry.sh`. The shared `.github/workflows/requirements.txt`
+lets the `suites` job extract Ruff with its hashes from the same file. A
+zizmor audit error (exit 1), such as a failed GitHub API call, gets up to
+three attempts with waits of 15 and 30 seconds. Findings (exits 11–14) and
+other errors fail immediately.
+
+actionlint accepts workflows, not a composite action as a top-level file,
+so the job reads `action.yml` with the runner's `yq` and copies its steps
+into a generated workflow that is linted and never executed. `yq` writes
+JSON, which is valid YAML, so the job needs no YAML library.
+
+The push trigger's `paths-ignore` is a deny-list because an allow-list
+would silently skip a new path the job should read. It names only files
+the job never reads. The pull request trigger has no path filter: the
+check is required, and GitHub would wait forever for a run that a filter
+skipped.
 
 ## House style
 
