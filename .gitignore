@@ -4,6 +4,8 @@
 !claim.py
 !VERSION
 !LICENSE
+!LICENSES/
+!LICENSES/MIT.txt
 !CODE_OF_CONDUCT.md
 !CONTRIBUTING.md
 !tests/
